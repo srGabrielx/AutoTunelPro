@@ -471,6 +471,32 @@ export class SampleAccurateAudioEngine {
     return this.getOrCreateTrackGain(trackId);
   }
 
+  private getOrCreateHatBus(): GainNode {
+    if (!this.ctx) throw new Error("AudioContext not initialized");
+    if (this.hatBusGain) return this.hatBusGain;
+
+    this.hatBusGain = this.ctx.createGain();
+    this.hatBusGain.gain.value = 1.0;
+
+    const trackGain = this.getOrCreateTrackGain("drums");
+
+    if (typeof this.ctx.createDynamicsCompressor === "function") {
+      this.hatBusLimiter = this.ctx.createDynamicsCompressor();
+      this.hatBusLimiter.threshold.setValueAtTime(-10.0, this.ctx.currentTime);
+      this.hatBusLimiter.knee.setValueAtTime(0.0, this.ctx.currentTime);
+      this.hatBusLimiter.ratio.setValueAtTime(20.0, this.ctx.currentTime);
+      this.hatBusLimiter.attack.setValueAtTime(0.001, this.ctx.currentTime);
+      this.hatBusLimiter.release.setValueAtTime(0.030, this.ctx.currentTime);
+      
+      this.hatBusGain.connect(this.hatBusLimiter);
+      this.hatBusLimiter.connect(trackGain);
+    } else {
+      this.hatBusGain.connect(trackGain);
+    }
+
+    return this.hatBusGain;
+  }
+
   public getTransportStartTime(): number {
     return this.transportStartTime;
   }
@@ -913,7 +939,7 @@ export class SampleAccurateAudioEngine {
           this.triggerSidechainDucking(hitTime);
           this.playKick(hitTime, ev.velocity, event.drumKit);
         } else if (ev.instrument === "clap") {
-          this.playClap(hitTime, ev.velocity);
+          this.playClap(hitTime, ev.velocity, event.drumKit);
         } else if (ev.instrument === "snare") {
           this.playSnare(hitTime, ev.velocity, event.drumKit);
         } else if (ev.instrument === "open-hat") {
@@ -932,28 +958,33 @@ export class SampleAccurateAudioEngine {
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     const vol = (velocity / 127) * (kit === "funk-tamborzao" ? 0.55 : 0.45);
-    const startFreq = kit === "drill-punch" ? 180 : kit === "funk-tamborzao" ? 140 : 155;
-    const endFreq = kit === "funk-tamborzao" ? 52 : 44;
+    const config = DRUM_KIT_SYNTH_CONFIGS[kit] || DRUM_KIT_SYNTH_CONFIGS["trap-808"];
+    const startFreq = config.kickTransientFreq;
+    const endFreq = config.kickSubFreq;
 
     osc.type = kit === "funk-tamborzao" ? "triangle" : "sine";
-    osc.frequency.setValueAtTime(startFreq, when);
+    osc.frequency.setValueAtTime(startFreq * 2.5, when);
+    osc.frequency.exponentialRampToValueAtTime(startFreq, when + 0.015);
     osc.frequency.exponentialRampToValueAtTime(endFreq, when + 0.08);
 
     const trackGain = this.getOrCreateTrackGain("drums");
-    gain.gain.setValueAtTime(Math.max(0.001, vol), when);
+    gain.gain.setValueAtTime(0.001, when);
+    gain.gain.linearRampToValueAtTime(vol * 1.2, when + 0.003); // punchy attack
+    gain.gain.exponentialRampToValueAtTime(vol * 0.5, when + 0.04);
     gain.gain.exponentialRampToValueAtTime(0.001, when + 0.32);
 
     osc.connect(gain).connect(trackGain);
     osc.start(when);
-    osc.stop(when + 0.33);
+    osc.stop(when + 0.35);
 
     this.trackNode(osc);
   }
 
-  private playClap(when: number, velocity = 92) {
+  private playClap(when: number, velocity = 92, kit: DrumKitMode = "trap-808") {
     if (!this.ctx || !this.snareNoiseBuffer) return;
     const trackGain = this.getOrCreateTrackGain("drums");
     const vol = (velocity / 127) * 0.38;
+    const config = DRUM_KIT_SYNTH_CONFIGS[kit] || DRUM_KIT_SYNTH_CONFIGS["trap-808"];
 
     const burstOffsets = [0, 0.011, 0.022];
     burstOffsets.forEach((offset, idx) => {
@@ -962,17 +993,22 @@ export class SampleAccurateAudioEngine {
       noise.buffer = this.snareNoiseBuffer;
       const filter = this.ctx.createBiquadFilter();
       filter.type = "bandpass";
-      filter.frequency.value = 1400;
-      filter.Q.value = 1.5;
+      filter.frequency.value = config.clapCenterFreq;
+      filter.Q.value = 1.0; // Slightly wider for a fatter clap
+
+      const hpFilter = this.ctx.createBiquadFilter();
+      hpFilter.type = "highpass";
+      hpFilter.frequency.value = 600;
 
       const gain = this.ctx.createGain();
       const burstVol = idx === 2 ? vol : vol * 0.55;
-      gain.gain.setValueAtTime(Math.max(0.001, burstVol), when + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + offset + (idx === 2 ? 0.16 : 0.015));
+      gain.gain.setValueAtTime(0.001, when + offset);
+      gain.gain.linearRampToValueAtTime(burstVol, when + offset + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + offset + (idx === 2 ? 0.22 : 0.015));
 
-      noise.connect(filter).connect(gain).connect(trackGain);
+      noise.connect(filter).connect(hpFilter).connect(gain).connect(trackGain);
       noise.start(when + offset);
-      noise.stop(when + offset + (idx === 2 ? 0.17 : 0.016));
+      noise.stop(when + offset + (idx === 2 ? 0.23 : 0.017));
       this.trackNode(noise);
     });
   }
@@ -981,6 +1017,7 @@ export class SampleAccurateAudioEngine {
     if (!this.ctx) return;
     const vol = (velocity / 127) * 0.36;
     const dur = kit === "funk-tamborzao" ? 0.09 : 0.13;
+    const config = DRUM_KIT_SYNTH_CONFIGS[kit] || DRUM_KIT_SYNTH_CONFIGS["trap-808"];
 
     if (this.snareNoiseBuffer) {
       const noise = this.ctx.createBufferSource();
@@ -988,17 +1025,23 @@ export class SampleAccurateAudioEngine {
 
       const filter = this.ctx.createBiquadFilter();
       filter.type = "bandpass";
-      filter.frequency.value = kit === "drill-punch" ? 2200 : 1600;
-      filter.Q.value = 1.2;
+      filter.frequency.value = config.snareNoiseCutoff;
+      filter.Q.value = 0.8;
+
+      const hpFilter = this.ctx.createBiquadFilter();
+      hpFilter.type = "highpass";
+      hpFilter.frequency.value = 800;
 
       const trackGain = this.getOrCreateTrackGain("drums");
       const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(Math.max(0.001, vol), when);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
+      gain.gain.setValueAtTime(0.001, when);
+      gain.gain.linearRampToValueAtTime(vol, when + 0.002);
+      gain.gain.exponentialRampToValueAtTime(vol * 0.2, when + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + dur * 1.5);
 
-      noise.connect(filter).connect(gain).connect(trackGain);
+      noise.connect(filter).connect(hpFilter).connect(gain).connect(trackGain);
       noise.start(when);
-      noise.stop(when + dur);
+      noise.stop(when + dur * 1.5 + 0.05);
       this.trackNode(noise);
     }
 
@@ -1006,16 +1049,18 @@ export class SampleAccurateAudioEngine {
     const osc = this.ctx.createOscillator();
     const tGain = this.ctx.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(190, when);
-    osc.frequency.exponentialRampToValueAtTime(85, when + 0.07);
+    osc.frequency.setValueAtTime(config.snareBodyFreq * 1.5, when);
+    osc.frequency.exponentialRampToValueAtTime(config.snareBodyFreq, when + 0.01);
+    osc.frequency.exponentialRampToValueAtTime(config.snareBodyFreq * 0.5, when + 0.08);
 
     const trackGain = this.getOrCreateTrackGain("drums");
-    tGain.gain.setValueAtTime(vol * 0.75, when);
-    tGain.gain.exponentialRampToValueAtTime(0.001, when + 0.08);
+    tGain.gain.setValueAtTime(0.001, when);
+    tGain.gain.linearRampToValueAtTime(vol * 0.9, when + 0.002);
+    tGain.gain.exponentialRampToValueAtTime(0.001, when + 0.1);
 
     osc.connect(tGain).connect(trackGain);
     osc.start(when);
-    osc.stop(when + 0.09);
+    osc.stop(when + 0.12);
     this.trackNode(osc);
   }
 
@@ -1070,14 +1115,14 @@ export class SampleAccurateAudioEngine {
     tameFilter.frequency.setValueAtTime(Math.min(13500, (this.ctx.sampleRate / 2) - 100), when);
     tameFilter.Q.value = 0.707;
 
-    const trackGain = this.getOrCreateTrackGain("drums");
+    const hatBus = this.getOrCreateHatBus();
     const gain = this.ctx.createGain();
     const dur = durationSec ? Math.max(0.015, Math.min(0.080, durationSec)) : 0.050;
     const startVol = Math.max(0.001, (velocity / 127) * 0.082);
     gain.gain.setValueAtTime(startVol, when);
     gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
 
-    noise.connect(filter).connect(tameFilter).connect(gain).connect(trackGain);
+    noise.connect(filter).connect(tameFilter).connect(gain).connect(hatBus);
     noise.start(when);
     noise.stop(when + dur + 0.010);
     this.trackNode(noise);
@@ -1109,12 +1154,12 @@ export class SampleAccurateAudioEngine {
     tameFilter.type = "lowpass";
     tameFilter.frequency.setValueAtTime(Math.min(14000, (this.ctx.sampleRate / 2) - 100), when);
 
-    const trackGain = this.getOrCreateTrackGain("drums");
+    const hatBus = this.getOrCreateHatBus();
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(Math.max(0.001, (velocity / 127) * 0.11), when);
     gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
 
-    noise.connect(filter).connect(tameFilter).connect(gain).connect(trackGain);
+    noise.connect(filter).connect(tameFilter).connect(gain).connect(hatBus);
     noise.start(when);
     noise.stop(when + dur + 0.005);
     this.trackNode(noise);
