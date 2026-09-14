@@ -89,6 +89,7 @@ export class SampleAccurateAudioEngine {
   private delayNode: DelayNode | null = null;
   private delayGain: GainNode | null = null;
   private masterGain: GainNode | null = null;
+  private masterLimiter: DynamicsCompressorNode | null = null;
   private bassSidechainGain: GainNode | null = null;
 
   // Per-track persistent GainNodes and Stereo Panners
@@ -186,10 +187,23 @@ export class SampleAccurateAudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
 
-      // Master Gain
+      // Master Gain & Limiter
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 1.0;
-      this.masterGain.connect(this.ctx.destination);
+
+      if (typeof this.ctx.createDynamicsCompressor === "function") {
+        this.masterLimiter = this.ctx.createDynamicsCompressor();
+        this.masterLimiter.threshold.value = -3.0; // Prevent exceeding 0dBFS gracefully
+        this.masterLimiter.knee.value = 0.0;       // Hard knee for brickwall limiting
+        this.masterLimiter.ratio.value = 20.0;     // High ratio
+        this.masterLimiter.attack.value = 0.005;   // 5ms attack (fast but preserves transients)
+        this.masterLimiter.release.value = 0.080;  // 80ms release (fast recovery)
+        
+        this.masterGain.connect(this.masterLimiter);
+        this.masterLimiter.connect(this.ctx.destination);
+      } else {
+        this.masterGain.connect(this.ctx.destination);
+      }
 
       // Bass Dedicated Sidechain Gain (Between Bass TrackGain and MasterGain)
       this.bassSidechainGain = this.ctx.createGain();
@@ -321,8 +335,13 @@ export class SampleAccurateAudioEngine {
         if (trackId.startsWith("layer-")) {
           const index = parseInt(trackId.replace("layer-", ""), 10);
           if (!isNaN(index)) {
-            // Alternating stereo separation: Layer 0 -> center, Layer 1 -> left (-0.28), Layer 2 -> right (+0.28), Layer 3 -> left (-0.45)...
-            defaultPan = index === 0 ? 0 : (index % 2 === 1 ? -1 : 1) * Math.min(0.55, 0.22 + Math.floor((index - 1) / 2) * 0.15);
+            // Alternating aggressive stereo separation to prevent center channel conflicts (mud)
+            // Layer 0 -> Center (0.0)
+            // Layer 1 -> Right (+0.35)
+            // Layer 2 -> Left (-0.35)
+            // Layer 3 -> Far Right (+0.60)
+            // Layer 4 -> Far Left (-0.60)
+            defaultPan = index === 0 ? 0 : (index % 2 === 1 ? 1 : -1) * Math.min(0.75, 0.35 + Math.floor((index - 1) / 2) * 0.25);
           }
         }
         panner.pan.value = defaultPan;
