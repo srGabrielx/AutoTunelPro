@@ -701,6 +701,7 @@ export default function BeatStudio() {
   const [busy, setBusy] = useState<string | null>(null);
   const [exportingWav, setExportingWav] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isMixerOpen, setIsMixerOpen] = useState(false);
   const [error, setError] = useState("");
 
   // Playback state
@@ -858,13 +859,50 @@ export default function BeatStudio() {
     setPlaybackMode(null);
   }, []);
 
-  const handleVolumeChange = useCallback((id: string, vol: number) => {
-    setTrackSettings((prev) => ({
-      ...prev,
-      [id]: { volume: vol, muted: prev[id]?.muted ?? false },
-    }));
-    audioEngineRef.current.setTrackVolume(id, vol);
+  const applyTrackVolumes = useCallback((settings: Record<string, TrackSettings>) => {
+    const hasAnySolo = Object.values(settings).some((s) => s.soloed);
+    const allTrackIds = [
+      ...stateRef.current.melodyLayers.map(l => l.id),
+      "bass",
+      "drums"
+    ];
+
+    allTrackIds.forEach((id) => {
+      const trackState = settings[id] || { volume: 0.8, muted: false, soloed: false };
+      let effectiveVolume = trackState.volume;
+      
+      if (trackState.muted) effectiveVolume = 0;
+      if (hasAnySolo && !trackState.soloed) effectiveVolume = 0;
+      
+      audioEngineRef.current.setTrackVolume(id, effectiveVolume);
+    });
   }, []);
+
+  const handleVolumeChange = useCallback((id: string, vol: number) => {
+    setTrackSettings((prev) => {
+      const next = { ...prev, [id]: { ...prev[id], volume: vol, muted: prev[id]?.muted ?? false } };
+      applyTrackVolumes(next);
+      return next;
+    });
+  }, [applyTrackVolumes]);
+
+  const handleMuteChange = useCallback((id: string) => {
+    setTrackSettings((prev) => {
+      const isMuted = !(prev[id]?.muted ?? false);
+      const next = { ...prev, [id]: { ...prev[id], volume: prev[id]?.volume ?? 0.8, muted: isMuted } };
+      applyTrackVolumes(next);
+      return next;
+    });
+  }, [applyTrackVolumes]);
+
+  const handleSoloChange = useCallback((id: string) => {
+    setTrackSettings((prev) => {
+      const isSoloed = !(prev[id]?.soloed ?? false);
+      const next = { ...prev, [id]: { ...prev[id], volume: prev[id]?.volume ?? 0.8, muted: prev[id]?.muted ?? false, soloed: isSoloed } };
+      applyTrackVolumes(next);
+      return next;
+    });
+  }, [applyTrackVolumes]);
 
   // Start playback helper with sample-accurate lookahead
   const startPlayback = useCallback((mode: PlaybackMode) => {
@@ -875,9 +913,7 @@ export default function BeatStudio() {
     const s = stateRef.current;
     // Apply current track volumes before playback start
     if (s.trackSettings) {
-      Object.entries(s.trackSettings).forEach(([id, cfg]) => {
-        audioEngineRef.current.setTrackVolume(id, cfg.volume);
-      });
+      applyTrackVolumes(s.trackSettings);
     }
 
     audioEngineRef.current.start({
@@ -1869,6 +1905,14 @@ export default function BeatStudio() {
               <IconRefresh className="w-3.5 h-3.5" /> Loop: {isLooping ? "ON" : "OFF"}
             </button>
 
+            <button
+              className="btn-loop"
+              onClick={() => setIsMixerOpen(true)}
+              title="Abrir Painel de Mixagem"
+            >
+              <IconMusic className="w-3.5 h-3.5" /> Mixer
+            </button>
+
             {/* EXPORT BUTTONS */}
             <div className="export-hub relative flex flex-col gap-2" style={{ position: "relative" }}>
               <button
@@ -2634,6 +2678,114 @@ export default function BeatStudio() {
                     </button>
                   ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isMixerOpen && (
+        <div className="mixer-modal-overlay" onClick={() => setIsMixerOpen(false)}>
+          <div className="mixer-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="mixer-header">
+              <div className="mixer-title">
+                <IconMusic size={20} /> Mixer
+              </div>
+              <div className="mixer-close-btn" onClick={() => setIsMixerOpen(false)}>
+                ✕
+              </div>
+            </div>
+            <div className="mixer-body">
+              {/* Melody Layers */}
+              {melodyLayers.map((layer, idx) => (
+                <div key={layer.id} className="channel-strip">
+                  <div className="channel-label" title={layer.synthType}>L{idx}: {layer.synthType}</div>
+                  <div className="channel-actions">
+                    <button 
+                      className={`btn-solo ${trackSettings[layer.id]?.soloed ? "active" : ""}`}
+                      onClick={() => handleSoloChange(layer.id)}
+                      title="Solo"
+                    >S</button>
+                    <button 
+                      className={`btn-mute ${trackSettings[layer.id]?.muted ? "active" : ""}`}
+                      onClick={() => handleMuteChange(layer.id)}
+                      title="Mute"
+                    >M</button>
+                  </div>
+                  <div className="fader-wrap">
+                    <div className="fader-track" />
+                    <input
+                      type="range"
+                      className="vertical-fader"
+                      min="0"
+                      max="1"
+                      step="0.01"
+                      value={trackSettings[layer.id]?.volume ?? 0.8}
+                      onChange={(e) => handleVolumeChange(layer.id, parseFloat(e.target.value))}
+                    />
+                  </div>
+                  <div className="vol-pct">{Math.round((trackSettings[layer.id]?.volume ?? 0.8) * 100)}%</div>
+                </div>
+              ))}
+              
+              {/* 808 Bass */}
+              <div className="channel-strip">
+                <div className="channel-label" title="808 Bass">808 BASS</div>
+                <div className="channel-actions">
+                  <button 
+                    className={`btn-solo ${trackSettings["bass"]?.soloed ? "active" : ""}`}
+                    onClick={() => handleSoloChange("bass")}
+                    title="Solo"
+                  >S</button>
+                  <button 
+                    className={`btn-mute ${trackSettings["bass"]?.muted ? "active" : ""}`}
+                    onClick={() => handleMuteChange("bass")}
+                    title="Mute"
+                  >M</button>
+                </div>
+                <div className="fader-wrap">
+                  <div className="fader-track" />
+                  <input
+                    type="range"
+                    className="vertical-fader"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={trackSettings["bass"]?.volume ?? 0.8}
+                    onChange={(e) => handleVolumeChange("bass", parseFloat(e.target.value))}
+                  />
+                </div>
+                <div className="vol-pct">{Math.round((trackSettings["bass"]?.volume ?? 0.8) * 100)}%</div>
+              </div>
+
+              {/* Drums */}
+              <div className="channel-strip">
+                <div className="channel-label" title="Drums">DRUMS</div>
+                <div className="channel-actions">
+                  <button 
+                    className={`btn-solo ${trackSettings["drums"]?.soloed ? "active" : ""}`}
+                    onClick={() => handleSoloChange("drums")}
+                    title="Solo"
+                  >S</button>
+                  <button 
+                    className={`btn-mute ${trackSettings["drums"]?.muted ? "active" : ""}`}
+                    onClick={() => handleMuteChange("drums")}
+                    title="Mute"
+                  >M</button>
+                </div>
+                <div className="fader-wrap">
+                  <div className="fader-track" />
+                  <input
+                    type="range"
+                    className="vertical-fader"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={trackSettings["drums"]?.volume ?? 0.8}
+                    onChange={(e) => handleVolumeChange("drums", parseFloat(e.target.value))}
+                  />
+                </div>
+                <div className="vol-pct">{Math.round((trackSettings["drums"]?.volume ?? 0.8) * 100)}%</div>
+              </div>
             </div>
           </div>
         </div>

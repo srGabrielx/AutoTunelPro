@@ -89,6 +89,7 @@ export interface MelodyLayer {
 export interface TrackSettings {
   volume: number;  // 0 to 1, default 0.8
   muted: boolean;
+  soloed?: boolean;
 }
 
 /** Discriminated union for individually-added drum element tracks */
