@@ -98,6 +98,10 @@ export class SampleAccurateAudioEngine {
   private currentDrumKit: DrumKitMode = "trap-808";
   private trackVolumes: Map<string, number> = new Map();
 
+  // Hi-hat dedicated bus with limiter
+  private hatBusGain: GainNode | null = null;
+  private hatBusLimiter: DynamicsCompressorNode | null = null;
+
   // Pre-allocated noise buffers per AudioContext
   private snareNoiseBuffer: AudioBuffer | null = null;
   private hatNoiseBuffer: AudioBuffer | null = null;
@@ -331,6 +335,32 @@ export class SampleAccurateAudioEngine {
 
     this.trackGainNodes.set(trackId, gain);
     return gain;
+  }
+
+  public getOrCreateHatBus(): GainNode {
+    if (!this.ctx) throw new Error("AudioContext not initialized");
+    if (this.hatBusGain) return this.hatBusGain;
+
+    this.hatBusGain = this.ctx.createGain();
+    this.hatBusGain.gain.value = 1.0;
+
+    const trackGain = this.getOrCreateTrackGain("drums");
+
+    if (typeof this.ctx.createDynamicsCompressor === "function") {
+      this.hatBusLimiter = this.ctx.createDynamicsCompressor();
+      this.hatBusLimiter.threshold.setValueAtTime(-10.0, this.ctx.currentTime);
+      this.hatBusLimiter.knee.setValueAtTime(0.0, this.ctx.currentTime);
+      this.hatBusLimiter.ratio.setValueAtTime(20.0, this.ctx.currentTime);
+      this.hatBusLimiter.attack.setValueAtTime(0.001, this.ctx.currentTime);
+      this.hatBusLimiter.release.setValueAtTime(0.030, this.ctx.currentTime);
+      
+      this.hatBusGain.connect(this.hatBusLimiter);
+      this.hatBusLimiter.connect(trackGain);
+    } else {
+      this.hatBusGain.connect(trackGain);
+    }
+
+    return this.hatBusGain;
   }
 
   /**
@@ -934,14 +964,19 @@ export class SampleAccurateAudioEngine {
       filter.frequency.value = 1400;
       filter.Q.value = 1.5;
 
+      const hpFilter = this.ctx.createBiquadFilter();
+      hpFilter.type = "highpass";
+      hpFilter.frequency.value = 600;
+
       const gain = this.ctx.createGain();
       const burstVol = idx === 2 ? vol : vol * 0.55;
-      gain.gain.setValueAtTime(burstVol, when + offset);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + offset + (idx === 2 ? 0.16 : 0.015));
+      gain.gain.setValueAtTime(0.001, when + offset);
+      gain.gain.linearRampToValueAtTime(burstVol, when + offset + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + offset + (idx === 2 ? 0.22 : 0.015));
 
-      noise.connect(filter).connect(gain).connect(trackGain);
+      noise.connect(filter).connect(hpFilter).connect(gain).connect(trackGain);
       noise.start(when + offset);
-      noise.stop(when + offset + (idx === 2 ? 0.17 : 0.016));
+      noise.stop(when + offset + (idx === 2 ? 0.23 : 0.016));
       this.trackNode(noise);
     });
   }
@@ -960,12 +995,17 @@ export class SampleAccurateAudioEngine {
       filter.frequency.value = kit === "drill-punch" ? 2200 : 1600;
       filter.Q.value = 1.2;
 
+      const hpFilter = this.ctx.createBiquadFilter();
+      hpFilter.type = "highpass";
+      hpFilter.frequency.value = 800;
+
       const trackGain = this.getOrCreateTrackGain("drums");
       const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(vol, when);
+      gain.gain.setValueAtTime(0.001, when);
+      gain.gain.linearRampToValueAtTime(vol, when + 0.002);
       gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
 
-      noise.connect(filter).connect(gain).connect(trackGain);
+      noise.connect(filter).connect(hpFilter).connect(gain).connect(trackGain);
       noise.start(when);
       noise.stop(when + dur);
       this.trackNode(noise);
@@ -1025,13 +1065,13 @@ export class SampleAccurateAudioEngine {
       filter.frequency.setValueAtTime(7500, when);
     }
 
-    const trackGain = this.getOrCreateTrackGain("drums");
+    const hatBus = this.getOrCreateHatBus();
     const gain = this.ctx.createGain();
     const dur = 0.028;
     gain.gain.setValueAtTime((velocity / 127) * 0.11, when);
     gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
 
-    noise.connect(filter).connect(gain).connect(trackGain);
+    noise.connect(filter).connect(gain).connect(hatBus);
     noise.start(when);
     noise.stop(when + dur);
     this.trackNode(noise);
@@ -1048,12 +1088,16 @@ export class SampleAccurateAudioEngine {
     filter.type = "highpass";
     filter.frequency.value = kitCfg.openHatCutoff;
 
-    const trackGain = this.getOrCreateTrackGain("drums");
+    const hatBus = this.getOrCreateHatBus();
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime((velocity / 127) * 0.14, when);
     gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
 
-    noise.connect(filter).connect(gain).connect(trackGain);
+    noise.connect(filter).connect(gain).connect(hatBus);
+    
+    // Keep reference for choking open hats when closed hat hits
+    this.lastOpenHatGain = gain;
+
     noise.start(when);
     noise.stop(when + dur);
     this.trackNode(noise);
