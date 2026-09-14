@@ -95,6 +95,7 @@ export class SampleAccurateAudioEngine {
   private trackGainNodes: Map<string, GainNode> = new Map();
   private trackPannerNodes: Map<string, StereoPannerNode> = new Map();
   private lastOpenHatGain: GainNode | null = null;
+  private lastHatGain: GainNode | null = null;
   private currentDrumKit: DrumKitMode = "trap-808";
   private trackVolumes: Map<string, number> = new Map();
 
@@ -352,7 +353,7 @@ export class SampleAccurateAudioEngine {
       this.hatBusLimiter.knee.setValueAtTime(0.0, this.ctx.currentTime);
       this.hatBusLimiter.ratio.setValueAtTime(20.0, this.ctx.currentTime);
       this.hatBusLimiter.attack.setValueAtTime(0.001, this.ctx.currentTime);
-      this.hatBusLimiter.release.setValueAtTime(0.030, this.ctx.currentTime);
+      this.hatBusLimiter.release.setValueAtTime(0.100, this.ctx.currentTime); // Smoother release to prevent pumping on rolls
       
       this.hatBusGain.connect(this.hatBusLimiter);
       this.hatBusLimiter.connect(trackGain);
@@ -1044,6 +1045,12 @@ export class SampleAccurateAudioEngine {
       this.lastOpenHatGain = null;
     }
 
+    // Closed-hat choke: prevent pareidolia and phasing during rolls by choking previous hit
+    if (this.lastHatGain) {
+      this.lastHatGain.gain.cancelScheduledValues(when);
+      this.lastHatGain.gain.setValueAtTime(0.001, when);
+    }
+
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.hatNoiseBuffer;
 
@@ -1072,6 +1079,10 @@ export class SampleAccurateAudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
 
     noise.connect(filter).connect(gain).connect(hatBus);
+    
+    // Store reference for choking
+    this.lastHatGain = gain;
+
     noise.start(when);
     noise.stop(when + dur);
     this.trackNode(noise);
