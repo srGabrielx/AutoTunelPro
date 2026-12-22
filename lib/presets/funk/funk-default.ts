@@ -1,4 +1,4 @@
-import type { PresetDefinition } from "../catalog";
+import type { PresetDefinition } from "../catalog.ts";
 
 export const funkPreset: PresetDefinition = {
   id: "funk-default",

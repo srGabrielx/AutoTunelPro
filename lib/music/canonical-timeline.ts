@@ -1,4 +1,4 @@
-import { buildGrooveEventPlan } from "./groove-plan";
+import { buildGrooveEventPlan } from "./groove-plan.ts";
 import type {
   BassResult,
   DrumResult,
@@ -78,7 +78,6 @@ export interface CanonicalTimelineEvent {
     durationMs: number;
   };
   slide?: boolean;
-  durationSec?: number;
 }
 
 export interface CanonicalTimelineDescriptor {

@@ -1,8 +1,8 @@
-import { makeSeed, rng } from "../music/random";
-import { KEYS } from "../music/styles";
-import type { BassNote, BassResult, GenerateOptions } from "../music/types";
-import { buildCompositionPlan, type CompositionPlan } from "../music/composition-plan";
-
+import { makeSeed, rng } from "../music/random.ts";
+import { KEYS } from "../music/styles.ts";
+import { normalizeBassMidi } from "../music/synthesis-presets.ts";
+import type { BassNote, BassOctave, BassResult, GenerateOptions } from "../music/types.ts";
+import { buildCompositionPlan, type CompositionPlan } from "../music/composition-plan.ts";
 
 export function generateBass(options: GenerateOptions): BassResult {
   const seed = makeSeed(options.seed);
@@ -11,7 +11,7 @@ export function generateBass(options: GenerateOptions): BassResult {
   const plan: CompositionPlan = options.compositionPlan ?? buildCompositionPlan(options, random);
 
   const rootMidi = KEYS[plan.key] ?? 60;
-  const octaveOffset = options.bassOctave ?? -36;
+  const octaveOffset: BassOctave = options.bassOctave ?? -24;
   const bassRoot = rootMidi + octaveOffset;
 
   const comp = Math.min(5, Math.max(1, options.complexity || 3));
@@ -26,39 +26,40 @@ export function generateBass(options: GenerateOptions): BassResult {
       const region = plan.harmonicGrid.find(r => r.startStep <= beatStart && r.endStep > beatStart) 
                      ?? plan.harmonicGrid[0];
                      
-      // The exact root of the current chord
+      // The exact root of the current chord, folded into the deep 808 sub register
       const chordRootTone = region.chordDegrees[0];
+      const deepNote = normalizeBassMidi(bassRoot + chordRootTone, octaveOffset);
 
       // Bass anchors itself to strong beats
       const anchor = plan.rhythmicAnchors.find(a => a.step === beatStart);
       const isStrongAnchor = anchor && anchor.type === "downbeat";
 
       if (isStrongAnchor || (anchor && random() < anchor.weight * (comp / 3))) {
-        const isSlide = false; // No rolls/slides as requested
-        const duration = comp >= 3 && random() > 0.5 ? 2 : 1; // Shorter and drier
+        const isSlide = comp >= 4 && !isStrongAnchor && random() > 0.78;
+        const duration = isSlide ? 2 : (comp >= 3 && random() > 0.4 ? 4 : 3);
 
         notes.push({
           step: beatStart,
-          note: bassRoot + chordRootTone,
-          velocity: Math.round(82 + (anchor ? anchor.weight * 18 : 8) + (random() * 8 - 4)),
+          note: deepNote,
+          velocity: Math.round(92 + (anchor ? anchor.weight * 28 : 10) + (random() * 8 - 4)),
           duration,
           slide: isSlide,
         });
       }
 
-      // Syncopations / Ghost notes
+      // Syncopations / Ghost notes (strictly locked to deep sub register, never jumping high)
       if (comp >= 3) {
         // Find syncopation anchors in this beat
         const syncAnchors = plan.rhythmicAnchors.filter(a => a.step > beatStart && a.step < beatStart + 4 && a.type === "syncopation");
         
         for (const sa of syncAnchors) {
-          if (!notes.some(n => n.step === sa.step) && random() < (sa.weight * (comp / 5)) * 0.5) { // less notes for different, drier phrasing
+          if (!notes.some(n => n.step === sa.step) && random() < sa.weight * (comp / 5)) {
             notes.push({
               step: sa.step,
-              note: bassRoot + chordRootTone,
-              velocity: Math.round(70 + (sa.weight * 14)),
-              duration: 1,
-              slide: false, // No rolls/slides
+              note: deepNote,
+              velocity: Math.round(78 + (sa.weight * 20)),
+              duration: 2,
+              slide: random() > 0.75,
             });
           }
         }
@@ -71,9 +72,9 @@ export function generateBass(options: GenerateOptions): BassResult {
     const firstRegion = plan.harmonicGrid[0];
     notes.unshift({
       step: 0,
-      note: bassRoot + firstRegion.chordDegrees[0],
-      velocity: 96,
-      duration: 2, // Shorter duration
+      note: normalizeBassMidi(bassRoot + firstRegion.chordDegrees[0], octaveOffset),
+      velocity: 110,
+      duration: 4,
     });
   }
 

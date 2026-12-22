@@ -7,7 +7,7 @@
  * set of common chord progressions expressed as scale-degree triads.
  */
 
-import type { ScaleId, StyleId } from "../music/types";
+import type { ScaleId, StyleId } from "../music/types.ts";
 
 // ============================================================
 // CHORD PROGRESSIONS BY GENRE

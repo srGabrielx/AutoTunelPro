@@ -5,7 +5,7 @@ import {
   type BuildCanonicalTimelineInput,
   type CanonicalTimelineDescriptor,
   type CanonicalTimelineEvent,
-} from "../music/canonical-timeline";
+} from "../music/canonical-timeline.ts";
 
 interface MidiEvent {
   tick: number;

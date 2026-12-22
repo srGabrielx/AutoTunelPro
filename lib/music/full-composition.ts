@@ -1,6 +1,6 @@
-import { generateDrums } from "../engines/drums";
-import { generateMelody } from "../engines/melody";
-import { buildCanonicalTimeline } from "./canonical-timeline";
+import { generateDrums } from "../engines/drums.ts";
+import { generateMelody } from "../engines/melody.ts";
+import { buildCanonicalTimeline } from "./canonical-timeline.ts";
 import type {
   ArrangementBlockData,
   ArrangementBlockType,
@@ -8,7 +8,7 @@ import type {
   GenerateAllResponseData,
   GenerateDrumsResponseData,
   SelectiveGenerationContext,
-} from "../workers/protocol";
+} from "../workers/protocol.ts";
 import type {
   BassNote,
   BassResult,
@@ -19,11 +19,12 @@ import type {
   MelodyResult,
   ScaleId,
   StyleId,
-} from "./types";
-import { buildCompositionPlan, type CompositionPlan } from "./composition-plan";
-import { deriveSeed, hashHex, hashString, makeSeed, rng } from "./random";
-import { KEYS, SCALES, STYLES } from "./styles";
-import { resolvePresetProfile } from "./preset-resolver";
+} from "./types.ts";
+import { buildCompositionPlan, type CompositionPlan } from "./composition-plan.ts";
+import { deriveSeed, hashHex, hashString, makeSeed, rng } from "./random.ts";
+import { KEYS, SCALES, STYLES } from "./styles.ts";
+import { normalizeBassMidi } from "./synthesis-presets.ts";
+import { resolvePresetProfile } from "./preset-resolver.ts";
 
 const PPQ = 960 as const;
 const STEPS_PER_BAR = 16;
@@ -289,8 +290,8 @@ function makeProfileHit(
   drum: DrumHit["drum"],
   step: number,
 ): DrumHit {
-  const baseVelocity = drum === "kick" ? 96 : drum === "hat" ? 70 : 88;
-  const velocityNoise = eventChance(seed, `${drum}:velocity`, step) * 12 - 6;
+  const baseVelocity = drum === "kick" ? 108 : drum === "hat" ? 82 : 101;
+  const velocityNoise = eventChance(seed, `${drum}:velocity`, step) * 18 - 9;
   const isProtectedBeat = (drum === "kick" || drum === "snare" || drum === "clap")
     && step % 4 === 0;
   const swing = step % 2 === 1 ? (input.swing ?? 0) * 0.1 : 0;
@@ -495,15 +496,6 @@ function chordPitch(
   return rootMidi + octaveOffset + (intervals[degree % intervals.length] ?? 0);
 }
 
-function chordPitchForBass(
-  plan: CompositionPlan,
-  step: number,
-  octaveOffset: number,
-): number {
-  const pitch = chordPitch(plan, step, octaveOffset);
-  return Math.min(127, Math.max(0, Math.round(pitch)));
-}
-
 function shapeMelodyForSection(
   dna: MelodyResult,
   plan: CompositionPlan,
@@ -602,12 +594,12 @@ function buildCoordinatedBass(
   const notes: BassNote[] = onsets.map((step, index) => {
     const nextStep = onsets[index + 1] ?? STEPS_PER_BAR;
     const maximumDuration = Math.max(1, nextStep - step);
-    const desiredDuration = section.type === "intro" ? 3 : section.type === "drop" ? 1 : 2;
+    const desiredDuration = section.type === "intro" ? 4 : section.type === "drop" ? 3 : 3;
     const isResponse = !exactKickSet.has(step);
     return {
       step,
-      note: chordPitchForBass(plan, step, input.bassOctave),
-      velocity: clampVelocity(74 + section.energy * 20 + eventChance(seed, "bass:velocity", step) * 6),
+      note: normalizeBassMidi(chordPitch(plan, step, input.bassOctave), input.bassOctave),
+      velocity: clampVelocity(82 + section.energy * 31 + eventChance(seed, "bass:velocity", step) * 8),
       duration: Math.min(desiredDuration, maximumDuration, STEPS_PER_BAR - step),
       slide: isResponse && input.complexity >= 3,
     };

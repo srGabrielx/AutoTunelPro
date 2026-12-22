@@ -5,18 +5,21 @@ import {
   timelineDurationSamples,
   type CanonicalArrangementBlockInput,
   type CanonicalTimelineDescriptor,
-} from "../music/canonical-timeline";
+} from "../music/canonical-timeline.ts";
 import {
   BASS_808_CONFIGS,
   DRUM_KIT_SYNTH_CONFIGS,
+  clampPlaybackBassMidi,
   getMelodySynthConfig,
   MASTER_BUS_CONFIG,
-} from "../music/synthesis-presets";
+  shapeBassSaturation,
+} from "../music/synthesis-presets.ts";
 import type {
   BassDrive,
   DrumKitMode,
   MelodyLayer,
   MelodySynthType,
+  StyleId,
   TrackSettings,
 } from "../music/types";
 
@@ -115,12 +118,10 @@ class SeededRandom {
   }
 }
 
-// Soft-Clipping Saturation with Drive
+// Warm Asymmetric Analog Tube Saturation matching audio-transport.ts
 function applyWaveshaper(sample: number, drive: BassDrive): number {
-  const k = drive === "overdrive" ? 40 : drive === "warm" ? 2 : 0;
-  if (k === 0) return Math.max(-1, Math.min(1, sample));
-  const x = Math.max(-2, Math.min(2, sample));
-  return ((Math.PI + k) * x) / (Math.PI + k * Math.abs(x));
+  const cfg = BASS_808_CONFIGS[drive] || BASS_808_CONFIGS.warm;
+  return shapeBassSaturation(sample, cfg.satDrive);
 }
 
 // ==========================================================
@@ -176,7 +177,7 @@ export function encodeWav16Bit(
   for (let i = 0; i < numSamples; i++) {
     for (let ch = 0; ch < 2; ch++) {
       let sample = ch === 0 ? left[i] : right[i];
-      // Soft safety clamp
+      if (!Number.isFinite(sample)) sample = 0;
       sample = Math.max(-1.0, Math.min(1.0, sample));
 
       // Triangular Probability Density Function (TPDF) Dither
@@ -258,19 +259,22 @@ export function renderDspAudio({
 
   const left = new Float32Array(totalSamples);
   const right = new Float32Array(totalSamples);
-
-  // Stereo Delay Line Buffers
-  const delaySamples = Math.max(1, Math.round(stepDuration * 1.5 * sampleRate));
-  const delayBufL = new Float32Array(delaySamples);
-  const delayBufR = new Float32Array(delaySamples);
-  let delayPos = 0;
+  const melodyDryL = new Float32Array(totalSamples);
+  const melodyDryR = new Float32Array(totalSamples);
+  const hatBus = new Float32Array(totalSamples);
 
   const rng = new SeededRandom(777);
+  const kitCfg = DRUM_KIT_SYNTH_CONFIGS[drumKit] ?? DRUM_KIT_SYNTH_CONFIGS["trap-808"];
+  const fallbackStyle: StyleId =
+    melodyLayers[0]?.style ?? blocks[0]?.bass?.style ?? blocks[0]?.drums?.style ?? "trap-br";
 
-  // --- 1. SINTETIZAR CAMADAS DE MELODIA ---
+  // Collect exact arrangement section boundary samples to eliminate cross-section echo bleed
+  const sectionBoundarySamples = new Set<number>();
+
+  // --- 1. SINTETIZAR CAMADAS DE MELODIA (DRY BUS) ---
   const activeMelodyTracks = timeline.tracks.filter((track) => track.role === "melody");
   const layerVolScale =
-    activeMelodyTracks.length > 1 ? 0.72 / activeMelodyTracks.length : 1.0;
+    activeMelodyTracks.length > 1 ? 0.78 / Math.sqrt(activeMelodyTracks.length) : 1.0;
 
   for (let loop = 0; loop < passes; loop++) {
     const loopOffsetSec = loop * timeline.durationSeconds;
@@ -281,6 +285,16 @@ export function renderDspAudio({
     );
 
     for (const canonicalBlock of timeline.blocks) {
+      const sectionStartSample =
+        loopOffsetSamples + ticksToSamples(canonicalBlock.startTick, safeBpm, sampleRate);
+      const sectionEndSample = Math.min(
+        totalSamples,
+        loopOffsetSamples + ticksToSamples(canonicalBlock.endTick, safeBpm, sampleRate)
+      );
+      if (sectionStartSample > 0 && sectionStartSample < totalSamples) {
+        sectionBoundarySamples.add(sectionStartSample);
+      }
+
       const blockEvents = timeline.events.filter(
         (event) => event.sectionId === canonicalBlock.id
       );
@@ -288,397 +302,583 @@ export function renderDspAudio({
       activeMelodyTracks.forEach((track, trackIdx) => {
         if (trackSettings[track.id]?.muted) return;
         const synthType: MelodySynthType = track.synthType || "lead";
+        const layerStyle: StyleId =
+          melodyLayers.find((l) => l.id === track.id)?.style ?? fallbackStyle;
         const notes = blockEvents.filter((event) => event.trackId === track.id);
 
-        // Calculate stereo pan: Layer 0 -> Center (0.0), Layer 1 -> Left (-0.28), Layer 2 -> Right (+0.28)...
-        const customPan = trackSettings[track.id]?.pan;
-        let layerPan = customPan !== undefined ? customPan : 0;
-        if (customPan === undefined && trackIdx > 0) {
-          layerPan = (trackIdx % 2 === 1 ? -1 : 1) * Math.min(0.55, 0.22 + Math.floor((trackIdx - 1) / 2) * 0.15);
+        // Constant-power stereo spread matching audio-transport.ts
+        let layerPan = 0;
+        if (trackIdx > 0) {
+          layerPan =
+            (trackIdx % 2 === 1 ? -1 : 1) *
+            Math.min(0.6, 0.26 + Math.floor((trackIdx - 1) / 2) * 0.16);
         }
-        const panL = Math.cos(((layerPan + 1) * Math.PI) / 4); // Constant-power panning
+        const panL = Math.cos(((layerPan + 1) * Math.PI) / 4);
         const panR = Math.sin(((layerPan + 1) * Math.PI) / 4);
 
         notes.forEach((note) => {
-        const startSample =
-          loopOffsetSamples + ticksToSamples(note.startTick, safeBpm, sampleRate);
-        const durSamples = Math.max(
-          1,
-          ticksToSamples(note.endTick - note.startTick, safeBpm, sampleRate)
-        );
-        const freq = 440 * Math.pow(2, (note.pitch - 69) / 12);
-        const layerVol = trackSettings[track.id]?.volume ?? 1.0;
-        const cfg = getMelodySynthConfig(synthType);
-        const vel = (note.velocity / 127) * cfg.baseVol * cfg.gainCompensation * layerVolScale * layerVol;
+          const startSample =
+            loopOffsetSamples + ticksToSamples(note.startTick, safeBpm, sampleRate);
+          const rawDurSamples = Math.max(
+            1,
+            ticksToSamples(note.endTick - note.startTick, safeBpm, sampleRate)
+          );
+          // Strictly clamp note inside its own arrangement section
+          const durSamples = Math.max(1, Math.min(rawDurSamples, sectionEndSample - startSample));
+          if (durSamples <= 0 || startSample >= sectionEndSample) return;
 
-        const filter = new BiquadFilter();
-        const startCutoff = cfg.filterStartCutoff;
-        const endCutoff = cfg.filterEndCutoff;
-        const qVal = cfg.filterQ;
+          const freq = 440 * Math.pow(2, (note.pitch - 69) / 12);
+          const layerVol = trackSettings[track.id]?.volume ?? 0.8;
+          const cfg = getMelodySynthConfig(synthType, layerStyle);
+          const velCurve = Math.pow(note.velocity / 127, 1.5);
+          const vel = velCurve * cfg.baseVol * cfg.gainCompensation * layerVolScale * layerVol;
 
-        let phase1 = 0;
-        let phase2 = 0;
-        const phaseInc1 = (freq * Math.pow(2, -cfg.detuneCents / 1200)) / sampleRate;
-        const phaseInc2 = (freq * Math.pow(2, cfg.detuneCents / 1200)) / sampleRate;
+          const filter = new BiquadFilter();
+          const startCutoff = cfg.filterStartCutoff;
+          const endCutoff = cfg.filterEndCutoff;
+          const qVal = cfg.filterQ;
 
-        for (let n = 0; n < durSamples; n++) {
-          const sampleIdx = startSample + n;
-          if (sampleIdx >= totalSamples) break;
+          const isPercussive = synthType === "pluck" || synthType === "arp";
+          const durationSec = durSamples / sampleRate;
+          const attackTime = Math.min(durationSec * 0.2, isPercussive ? 0.003 : 0.012);
+          const decayTime = Math.min(durationSec * 0.4, isPercussive ? 0.06 : 0.1);
+          const sustainLevel = isPercussive ? 0.4 : 0.7;
+          const releaseTime = Math.min(0.12, durationSec * 0.18);
+          const releaseStart = Math.max(attackTime + decayTime, durationSec - releaseTime);
+          const fadeOutSamples = Math.max(1, Math.min(durSamples, Math.floor(0.005 * sampleRate)));
 
-          const progress = n / durSamples;
-          // Exponential decay amplitude
-          const env = vel * Math.exp(-progress * 4.5);
+          let phase1 = 0;
+          let phase2 = 0;
+          const phaseInc1 = (freq * Math.pow(2, -cfg.detuneCents / 1200)) / sampleRate;
+          const phaseInc2 = (freq * Math.pow(2, cfg.detuneCents / 1200)) / sampleRate;
 
-          // Dynamic cutoff sweep
-          const currentCutoff = startCutoff * Math.pow(endCutoff / startCutoff, progress);
-          if (n % 16 === 0) {
-            filter.setLowpass(currentCutoff, qVal, sampleRate);
-          }
+          for (let n = 0; n < durSamples; n++) {
+            const sampleIdx = startSample + n;
+            if (sampleIdx >= sectionEndSample) break;
 
-          // Oscillators with PolyBLEP
-          let s1 = 0;
-          if (synthType === "pad") {
-            // Triangle wave
-            s1 = 2.0 * Math.abs(2.0 * (phase1 - Math.floor(phase1 + 0.5))) - 1.0;
-          } else {
-            // Sawtooth wave with PolyBLEP
-            s1 = 2.0 * phase1 - 1.0;
-            s1 -= polyBLEP(phase1, phaseInc1);
-          }
+            const progress = n / durSamples;
+            const timeSec = n / sampleRate;
 
-          // Osc 2 (Triangle / Detuned)
-          let s2 = 2.0 * Math.abs(2.0 * (phase2 - Math.floor(phase2 + 0.5))) - 1.0;
-          if (synthType === "pluck") {
-            s2 = Math.sin(2 * Math.PI * phase2);
-          }
-
-          phase1 = (phase1 + phaseInc1) % 1.0;
-          phase2 = (phase2 + phaseInc2) % 1.0;
-
-          const mixed = (s1 * 0.6 + s2 * 0.4) * env;
-          const filtered = filter.process(mixed);
-
-          // Spatial stereo placement
-          left[sampleIdx] += filtered * panL;
-          right[sampleIdx] += filtered * panR;
-
-          // Delay send (22% gain)
-          const dIn = filtered * 0.22;
-          const dOutL = delayBufL[delayPos];
-          const dOutR = delayBufR[delayPos];
-
-          delayBufL[delayPos] = dIn + dOutR * 0.35; // cross feedback
-          delayBufR[delayPos] = dIn + dOutL * 0.35;
-          delayPos = (delayPos + 1) % delaySamples;
-
-          left[sampleIdx] += dOutL * 0.7;
-          right[sampleIdx] += dOutR * 0.7;
-        }
-      });
-    });
-
-    const drumEvents = blockEvents.filter((event) => event.role === "drums");
-    const kickTimes = drumEvents
-      .filter((event) => event.instrument === "kick")
-      .map((event) => loopOffsetSec + ticksToSeconds(event.startTick, safeBpm));
-
-    const effectiveBassVol = trackSettings["bass"]?.volume ?? bassVolume;
-    const effectiveDrumsVol = trackSettings["drums"]?.volume ?? drumsVolume;
-
-    const bassPan = trackSettings["bass"]?.pan ?? 0;
-    const bassPanL = Math.cos(((bassPan + 1) * Math.PI) / 4);
-    const bassPanR = Math.sin(((bassPan + 1) * Math.PI) / 4);
-
-    const drumsPan = trackSettings["drums"]?.pan ?? 0;
-    const drumsPanL = Math.cos(((drumsPan + 1) * Math.PI) / 4);
-    const drumsPanR = Math.sin(((drumsPan + 1) * Math.PI) / 4);
-
-    // --- 2. SINTETIZAR 808 SUB-BASS (Parallel Clean Sub + Saturated Harmonics) ---
-    const bassEvents = blockEvents.filter((event) => event.role === "bass");
-    if (!muteBass && bassEvents.length > 0 && !trackSettings["bass"]?.muted) {
-      const cfg = BASS_808_CONFIGS[bassDrive] || BASS_808_CONFIGS.warm;
-
-      bassEvents.forEach((bNote) => {
-        const startSec = loopOffsetSec + ticksToSeconds(bNote.startTick, safeBpm);
-        const startSample =
-          loopOffsetSamples + ticksToSamples(bNote.startTick, safeBpm, sampleRate);
-        const durSamples = Math.max(
-          1,
-          ticksToSamples(bNote.endTick - bNote.startTick, safeBpm, sampleRate)
-        );
-        const rootFreq = 440 * Math.pow(2, (bNote.pitch - 69) / 12);
-        const baseVel = (bNote.velocity / 127) * 0.65 * effectiveBassVol; // Synced with live preview
-
-        const satLpFilter = new BiquadFilter();
-        satLpFilter.setLowpass(cfg.harmonicCutoffHz || 420, 0.707, sampleRate);
-
-        let phase = 0;
-
-        for (let n = 0; n < durSamples; n++) {
-          const sampleIdx = startSample + n;
-          if (sampleIdx >= totalSamples) break;
-
-          const progress = n / durSamples;
-          const timeSec = n / sampleRate;
-          const absTimeSec = startSec + timeSec;
-
-          // Pitch dive envelope: configurable start factor & duration
-          let currentFreq = rootFreq;
-          if (timeSec < cfg.pitchDiveDurationSec) {
-            const diveFactor =
-              cfg.pitchDiveStartMultiplier -
-              (cfg.pitchDiveStartMultiplier - 1.0) * (timeSec / cfg.pitchDiveDurationSec);
-            currentFreq = rootFreq * diveFactor;
-          } else if (bNote.slide && progress > 0.3) {
-            const slideProg = (progress - 0.3) / 0.7;
-            currentFreq = rootFreq * Math.pow(2, slideProg); // Glides exactly 1 octave up perfectly in tune
-          }
-
-          const phaseInc = currentFreq / sampleRate;
-          phase = (phase + phaseInc) % 1.0;
-
-          // Long sustained envelope ("dum" or "pur") without internal repetition
-          let env = baseVel;
-          if (progress > 0.9) { // Hold flat for 90% of the duration
-            const decayProg = (progress - 0.9) / 0.1;
-            env = baseVel * (1.0 - decayProg); // Soft linear fade for the final 10%
-          }
-          const rawSine = Math.sin(2 * Math.PI * phase) * env;
-
-          // Sidechain Kick -> 808 ducking factor
-          let duckFactor = 1.0;
-          for (let k = 0; k < kickTimes.length; k++) {
-            const dt = absTimeSec - kickTimes[k];
-            if (dt >= 0 && dt < 0.080) {
-              const kDuck = dt < 0.005 ? 1.0 - 0.68 * (dt / 0.005) : 0.32 + 0.68 * ((dt - 0.005) / 0.075);
-              duckFactor = Math.min(duckFactor, kDuck);
+            // ADSR Envelope matching audio-transport.ts
+            let env = 0;
+            if (timeSec < attackTime && attackTime > 0) {
+              env = vel * (timeSec / attackTime);
+            } else if (timeSec < attackTime + decayTime && decayTime > 0) {
+              const decayProg = (timeSec - attackTime) / decayTime;
+              env = vel * (1.0 - (1.0 - sustainLevel) * decayProg);
+            } else if (timeSec < releaseStart) {
+              env = vel * sustainLevel;
+            } else {
+              const relDenom = Math.max(0.001, durationSec - releaseStart);
+              const relProg = Math.min(1, (timeSec - releaseStart) / relDenom);
+              env = vel * sustainLevel * Math.exp(-relProg * 4.5);
             }
-          }
 
-          // Parallel Saturation: Clean Sub + Lowpassed Saturated Harmonics
-          const cleanSub = rawSine * cfg.cleanSubGain * duckFactor;
-          const rawSat = applyWaveshaper(rawSine * duckFactor, bassDrive);
-          const saturatedMid = satLpFilter.process(rawSat) * cfg.parallelSatGain;
-          const satSample = cleanSub + saturatedMid;
-
-          left[sampleIdx] += satSample * bassPanL;
-          right[sampleIdx] += satSample * bassPanR;
-        }
-      });
-    }
-
-    // --- 3. SINTETIZAR DRUMS (Kick, Snare, Hi-Hats from Single Groove Plan) ---
-    if (!muteDrums && drumEvents.length > 0 && !trackSettings["drums"]?.muted) {
-      drumEvents.forEach((ev, idx) => {
-        const startSample =
-          loopOffsetSamples + ticksToSamples(ev.startTick, safeBpm, sampleRate);
-        const currentVel = ev.velocity;
-
-        // CHOKE GROUP: Encontra o próximo hi-hat para truncar a duração se necessário
-        let nextHatSample = totalSamples;
-        if (ev.instrument === "open-hat" || ev.instrument === "hat") {
-          for (let k = idx + 1; k < drumEvents.length; k++) {
-            const nextEv = drumEvents[k];
-            if (nextEv.instrument === "open-hat" || nextEv.instrument === "hat") {
-               nextHatSample = loopOffsetSamples + ticksToSamples(nextEv.startTick, safeBpm, sampleRate);
-               break;
+            // Anti-click boundary fade-out on final 5ms
+            const remaining = durSamples - n;
+            if (remaining < fadeOutSamples) {
+              env *= remaining / fadeOutSamples;
             }
-          }
-        }
 
-        if (ev.instrument === "kick") {
-          const durSec = 0.34;
-          const durSamples = Math.floor(durSec * sampleRate);
-          const startF = drumKit === "drill-punch" ? 180 : drumKit === "funk-tamborzao" ? 140 : 155;
-          const endF = drumKit === "funk-tamborzao" ? 52 : 44;
-          const vel = (currentVel / 127) * (drumKit === "funk-tamborzao" ? 0.56 : 0.48) * effectiveDrumsVol;
+            // Dynamic cutoff sweep
+            const currentCutoff = startCutoff * Math.pow(endCutoff / startCutoff, progress * 0.92);
+            if (n % 16 === 0) {
+              filter.setLowpass(currentCutoff, qVal, sampleRate);
+            }
+
+            // Oscillators with PolyBLEP anti-aliasing
+            let s1 = 0;
+            if (cfg.osc1Type === "triangle") {
+              s1 = 2.0 * Math.abs(2.0 * (phase1 - Math.floor(phase1 + 0.5))) - 1.0;
+            } else {
+              s1 = 2.0 * phase1 - 1.0;
+              s1 -= polyBLEP(phase1, phaseInc1);
+            }
+
+            let s2 = 0;
+            if (cfg.osc2Type === "sine") {
+              s2 = Math.sin(2 * Math.PI * phase2);
+            } else if (cfg.osc2Type === "triangle") {
+              s2 = 2.0 * Math.abs(2.0 * (phase2 - Math.floor(phase2 + 0.5))) - 1.0;
+            } else {
+              s2 = 2.0 * phase2 - 1.0;
+              s2 -= polyBLEP(phase2, phaseInc2);
+            }
+
+            phase1 = (phase1 + phaseInc1) % 1.0;
+            phase2 = (phase2 + phaseInc2) % 1.0;
+
+            const mixed = (s1 * 0.55 + s2 * 0.45) * env;
+            const filtered = filter.process(mixed);
+
+            melodyDryL[sampleIdx] += filtered * panL;
+            melodyDryR[sampleIdx] += filtered * panR;
+          }
+        });
+      });
+
+      const drumEvents = blockEvents
+        .filter((event) => event.role === "drums")
+        .sort((a, b) => a.startTick - b.startTick || (a.subIndex ?? 0) - (b.subIndex ?? 0));
+      const kickTimes = drumEvents
+        .filter((event) => event.instrument === "kick")
+        .map((event) => loopOffsetSec + ticksToSeconds(event.startTick, safeBpm));
+
+      const effectiveBassVol = trackSettings["bass"]?.volume ?? bassVolume;
+      const effectiveDrumsVol = trackSettings["drums"]?.volume ?? drumsVolume;
+
+      // --- 2. SINTETIZAR 808 SUB-BASS (Split-Band Pure Sub + Band-Limited Warm Tube Harmonics) ---
+      const bassEvents = blockEvents.filter((event) => event.role === "bass");
+      if (!muteBass && bassEvents.length > 0 && !trackSettings["bass"]?.muted) {
+        const cfg = BASS_808_CONFIGS[bassDrive] || BASS_808_CONFIGS.warm;
+        const mixNorm = 1 / Math.max(1.0, cfg.cleanSubGain + cfg.parallelSatGain * 0.75);
+
+        bassEvents.forEach((bNote) => {
+          const startSec = loopOffsetSec + ticksToSeconds(bNote.startTick, safeBpm);
+          const startSample =
+            loopOffsetSamples + ticksToSamples(bNote.startTick, safeBpm, sampleRate);
+          const rawDurSamples = Math.max(
+            1,
+            ticksToSamples(bNote.endTick - bNote.startTick, safeBpm, sampleRate)
+          );
+          const durSamples = Math.max(1, Math.min(rawDurSamples, sectionEndSample - startSample));
+          if (durSamples <= 0 || startSample >= sectionEndSample) return;
+
+          const safeMidi = clampPlaybackBassMidi(bNote.pitch);
+          const rootFreq = 440 * Math.pow(2, (safeMidi - 69) / 12);
+          const baseVel = (bNote.velocity / 127) * 0.62 * effectiveBassVol * mixNorm;
+          const durationSec = durSamples / sampleRate;
+          const attackSamples = Math.max(1, Math.floor(0.004 * sampleRate));
+          const sustainHoldSec = Math.min(0.28, durationSec * 0.52);
+          const fadeOutSamples = Math.max(1, Math.min(durSamples, Math.floor(0.006 * sampleRate)));
+
+          const subFilter = new BiquadFilter();
+          subFilter.setLowpass(cfg.subLpCutoff, 0.707, sampleRate);
+          const satHpFilter = new BiquadFilter();
+          satHpFilter.setHighpass(cfg.satHpCutoff, 0.707, sampleRate);
+          const satLpFilter = new BiquadFilter();
+          satLpFilter.setLowpass(cfg.satLpStart, 0.75, sampleRate);
+
+          const glideStartFreq = Math.max(24, rootFreq * 0.8409);
+          const glideDur = Math.min(0.085, durationSec * 0.34);
+          const diveStartFreq = Math.min(220, rootFreq * cfg.pitchDiveStartMultiplier);
 
           let phase = 0;
+
           for (let n = 0; n < durSamples; n++) {
             const sampleIdx = startSample + n;
-            if (sampleIdx >= totalSamples) break;
+            if (sampleIdx >= sectionEndSample) break;
 
-            const t = n / sampleRate;
             const progress = n / durSamples;
-            const f = t < 0.08 ? startF - (startF - endF) * (t / 0.08) : endF;
-            phase = (phase + f / sampleRate) % 1.0;
+            const timeSec = n / sampleRate;
+            const absTimeSec = startSec + timeSec;
 
-            const env = vel * Math.exp(-progress * 6.5);
-            let s = Math.sin(2 * Math.PI * phase);
-            if (drumKit === "funk-tamborzao") {
-              s = 2.0 * Math.abs(2.0 * (phase - Math.floor(phase + 0.5))) - 1.0; // triangle body
+            // Musical pitch envelope matching audio-transport.ts
+            let currentFreq = rootFreq;
+            if (bNote.slide) {
+              if (timeSec < glideDur && glideDur > 0) {
+                const t = timeSec / glideDur;
+                currentFreq = glideStartFreq * Math.pow(rootFreq / glideStartFreq, t);
+              }
+            } else if (timeSec < cfg.pitchDiveDurationSec && cfg.pitchDiveDurationSec > 0) {
+              const t = timeSec / cfg.pitchDiveDurationSec;
+              currentFreq = diveStartFreq * Math.pow(rootFreq / diveStartFreq, t);
             }
-            const out = s * env;
-            left[sampleIdx] += out * drumsPanL;
-            right[sampleIdx] += out * drumsPanR;
+
+            const phaseInc = currentFreq / sampleRate;
+            phase = (phase + phaseInc) % 1.0;
+
+            // Weighty 808 envelope: 4ms anti-click attack -> rich sustain hold -> smooth exponential release
+            let env = baseVel;
+            if (n < attackSamples) {
+              env *= n / attackSamples;
+            } else if (timeSec > sustainHoldSec) {
+              const decayProg =
+                (timeSec - sustainHoldSec) / Math.max(0.01, durationSec - sustainHoldSec);
+              env *= Math.exp(-decayProg * 2.5);
+            }
+            const remaining = durSamples - n;
+            if (remaining < fadeOutSamples) {
+              env *= remaining / fadeOutSamples;
+            }
+
+            // Dynamic warm lowpass sweep on harmonic branch only
+            if (n % 16 === 0) {
+              const lpfProg = Math.min(1, progress / 0.55);
+              const cutoff = cfg.satLpStart * Math.pow(cfg.satLpEnd / cfg.satLpStart, lpfProg);
+              satLpFilter.setLowpass(cutoff, 0.75, sampleRate);
+            }
+
+            // Sidechain Kick -> 808 ducking factor (5ms attack, 75ms release, 0.32 floor)
+            let duckFactor = 1.0;
+            for (let k = 0; k < kickTimes.length; k++) {
+              const dt = absTimeSec - kickTimes[k];
+              if (dt >= 0 && dt < 0.08) {
+                const kDuck =
+                  dt < 0.005
+                    ? 1.0 - 0.68 * (dt / 0.005)
+                    : 0.32 + 0.68 * ((dt - 0.005) / 0.075);
+                duckFactor = Math.min(duckFactor, kDuck);
+              }
+            }
+
+            const sineSample = Math.sin(2 * Math.PI * phase);
+            const pureSub = subFilter.process(sineSample) * cfg.cleanSubGain;
+            const saturated = applyWaveshaper(sineSample, bassDrive);
+            const warmHarmonics = satLpFilter.process(satHpFilter.process(saturated)) * cfg.parallelSatGain;
+            const filteredBass = (pureSub + warmHarmonics) * env * duckFactor;
+
+            left[sampleIdx] += filteredBass;
+            right[sampleIdx] += filteredBass;
           }
-        } else if (ev.instrument === "snare") {
-          const durSec = drumKit === "funk-tamborzao" ? 0.1 : 0.14;
-          const durSamples = Math.floor(durSec * sampleRate);
-          const vel = (currentVel / 127) * 0.38 * effectiveDrumsVol;
+        });
+      }
 
-          const bpFilter = new BiquadFilter();
-          bpFilter.setBandpass(drumKit === "drill-punch" ? 2200 : 1600, 1.4, sampleRate);
+      // --- 3. SINTETIZAR DRUMS (Kit-Aware Synthesis + Hat Choke Groups + Section Clamping) ---
+      if (!muteDrums && drumEvents.length > 0 && !trackSettings["drums"]?.muted) {
+        // Pre-compute hat start samples for choke group truncation
+        const hatStartSamples = drumEvents
+          .filter((ev) => ev.instrument === "hat" || ev.instrument === "open-hat")
+          .map((ev) => loopOffsetSamples + ticksToSamples(ev.startTick, safeBpm, sampleRate));
 
-          let tPhase = 0;
-          for (let n = 0; n < durSamples; n++) {
-            const sampleIdx = startSample + n;
-            if (sampleIdx >= totalSamples) break;
+        drumEvents.forEach((ev) => {
+          const startSample =
+            loopOffsetSamples + ticksToSamples(ev.startTick, safeBpm, sampleRate);
+          if (startSample >= sectionEndSample) return;
+          const currentVel = ev.velocity;
 
-            const progress = n / durSamples;
-            const t = n / sampleRate;
+          if (ev.instrument === "kick") {
+            const durSec = 0.31;
+            const durSamples = Math.min(
+              Math.floor(durSec * sampleRate),
+              sectionEndSample - startSample
+            );
+            const startF = kitCfg.kickTransientFreq;
+            const endF = kitCfg.kickSubFreq;
+            const vel =
+              (currentVel / 127) *
+              (drumKit === "funk-tamborzao" ? 0.52 : 0.45) *
+              effectiveDrumsVol;
+            const attackSamples = Math.max(1, Math.floor(0.002 * sampleRate));
+            const clickSamples = Math.min(durSamples, Math.floor(0.0045 * sampleRate));
+            const clickFilter = new BiquadFilter();
+            clickFilter.setBandpass(drumKit === "drill-punch" ? 3400 : 2200, 2.0, sampleRate);
 
-            // Noise snap
-            const noise = rng.nextNoise();
-            const filteredNoise = bpFilter.process(noise) * vel * Math.exp(-progress * 7.5);
+            let phase = 0;
+            for (let n = 0; n < durSamples; n++) {
+              const sampleIdx = startSample + n;
+              if (sampleIdx >= sectionEndSample) break;
 
-            // Body tone
-            const toneFreq = t < 0.07 ? 190 - (190 - 85) * (t / 0.07) : 85;
-            tPhase = (tPhase + toneFreq / sampleRate) % 1.0;
-            const triangleTone =
-              (2.0 * Math.abs(2.0 * (tPhase - Math.floor(tPhase + 0.5))) - 1.0) *
-              (vel * 0.7) *
-              Math.exp(-progress * 10.0);
+              const t = n / sampleRate;
+              const progress = n / Math.max(1, durSamples);
+              const f = t < 0.075 ? startF * Math.pow(endF / startF, t / 0.075) : endF;
+              phase = (phase + f / sampleRate) % 1.0;
 
-            const out = filteredNoise + triangleTone;
-            left[sampleIdx] += out * drumsPanL;
-            right[sampleIdx] += out * drumsPanR;
-          }
-        } else if (ev.instrument === "clap") {
-          const vel = (currentVel / 127) * 0.38 * effectiveDrumsVol;
-          const offsets = [0, 0.011, 0.022];
-          const bpFilter = new BiquadFilter();
-          bpFilter.setBandpass(1400, 1.5, sampleRate);
+              let env = vel * Math.exp(-progress * 6.5);
+              if (n < attackSamples) env *= n / attackSamples;
 
-          offsets.forEach((offsetSec, idx) => {
-            const burstStart = startSample + Math.floor(offsetSec * sampleRate);
-            const isMain = idx === 2;
-            const burstDurSec = isMain ? 0.16 : 0.015;
-            const burstDurSamples = Math.floor(burstDurSec * sampleRate);
-            const burstVel = isMain ? vel : vel * 0.55;
+              let s = Math.sin(2 * Math.PI * phase);
+              if (drumKit === "funk-tamborzao") {
+                s = 2.0 * Math.abs(2.0 * (phase - Math.floor(phase + 0.5))) - 1.0;
+              }
+              let out = s * env;
 
-            for (let n = 0; n < burstDurSamples; n++) {
-              const sampleIdx = burstStart + n;
-              if (sampleIdx >= totalSamples) break;
-              const progress = n / burstDurSamples;
+              // Transient click burst matching audio-transport.ts
+              if (n < clickSamples) {
+                const clickEnv = (1 - n / clickSamples) * vel * 0.3;
+                out += clickFilter.process(rng.nextNoise()) * clickEnv;
+              }
+
+              left[sampleIdx] += out;
+              right[sampleIdx] += out;
+            }
+          } else if (ev.instrument === "snare") {
+            const durSec = drumKit === "funk-tamborzao" ? 0.095 : 0.135;
+            const durSamples = Math.min(
+              Math.floor(durSec * sampleRate),
+              sectionEndSample - startSample
+            );
+            const vel = (currentVel / 127) * 0.36 * effectiveDrumsVol;
+
+            const bpFilter = new BiquadFilter();
+            bpFilter.setBandpass(kitCfg.snareNoiseCutoff, 1.2, sampleRate);
+
+            let tPhase = 0;
+            for (let n = 0; n < durSamples; n++) {
+              const sampleIdx = startSample + n;
+              if (sampleIdx >= sectionEndSample) break;
+
+              const progress = n / Math.max(1, durSamples);
+              const t = n / sampleRate;
+
               const noise = rng.nextNoise();
-              const out = bpFilter.process(noise) * burstVel * Math.exp(-progress * (isMain ? 8.5 : 20.0));
-              left[sampleIdx] += out * drumsPanL;
-              right[sampleIdx] += out * drumsPanR;
+              const filteredNoise = bpFilter.process(noise) * vel * Math.exp(-progress * 7.5);
+
+              const toneFreq =
+                t < 0.07
+                  ? kitCfg.snareBodyFreq * Math.pow(85 / kitCfg.snareBodyFreq, t / 0.07)
+                  : 85;
+              tPhase = (tPhase + toneFreq / sampleRate) % 1.0;
+              const triangleTone =
+                (2.0 * Math.abs(2.0 * (tPhase - Math.floor(tPhase + 0.5))) - 1.0) *
+                (vel * 0.72) *
+                Math.exp(-progress * 10.0);
+
+              const out = filteredNoise + triangleTone;
+              left[sampleIdx] += out;
+              right[sampleIdx] += out;
             }
-          });
-        } else if (ev.instrument === "open-hat") {
-          const durSec = 0.20;
-          let durSamples = Math.floor(durSec * sampleRate);
-          if (startSample + durSamples > nextHatSample) {
-            durSamples = nextHatSample - startSample;
-          }
-          const vel = (currentVel / 127) * 0.11 * effectiveDrumsVol; // Synced with live preview
-          const inharmonicFreqs = [245, 306, 384, 422, 659, 866];
+          } else if (ev.instrument === "clap") {
+            const vel = (currentVel / 127) * 0.36 * effectiveDrumsVol;
+            const offsets = [0, 0.011, 0.022];
+            const bpFilter = new BiquadFilter();
+            bpFilter.setBandpass(kitCfg.clapCenterFreq, 1.5, sampleRate);
 
-          const hpFilter = new BiquadFilter();
-          hpFilter.setHighpass(5800, 1.0, sampleRate);
-          const lpFilter = new BiquadFilter();
-          lpFilter.setLowpass(14000, 0.707, sampleRate);
+            offsets.forEach((offsetSec, idx) => {
+              const burstStart = startSample + Math.floor(offsetSec * sampleRate);
+              if (burstStart >= sectionEndSample) return;
+              const isMain = idx === 2;
+              const burstDurSec = isMain ? 0.15 : 0.015;
+              const burstDurSamples = Math.min(
+                Math.floor(burstDurSec * sampleRate),
+                sectionEndSample - burstStart
+              );
+              const burstVel = isMain ? vel : vel * 0.55;
 
-          for (let n = 0; n < durSamples; n++) {
-            const sampleIdx = startSample + n;
-            if (sampleIdx >= totalSamples) break;
-
-            const progress = n / durSamples;
-            const t = n / sampleRate;
-            let metal = 0;
-            for (let f = 0; f < inharmonicFreqs.length; f++) {
-              metal += Math.sin(2 * Math.PI * inharmonicFreqs[f] * t) > 0 ? 0.08 : -0.08;
+              for (let n = 0; n < burstDurSamples; n++) {
+                const sampleIdx = burstStart + n;
+                if (sampleIdx >= sectionEndSample) break;
+                const progress = n / Math.max(1, burstDurSamples);
+                const noise = rng.nextNoise();
+                const out =
+                  bpFilter.process(noise) *
+                  burstVel *
+                  Math.exp(-progress * (isMain ? 8.5 : 20.0));
+                left[sampleIdx] += out;
+                right[sampleIdx] += out;
+              }
+            });
+          } else if (ev.instrument === "open-hat") {
+            const durSec = 0.22;
+            let endLimit = Math.min(
+              startSample + Math.floor(durSec * sampleRate),
+              sectionEndSample
+            );
+            // Choke open-hat cleanly when a subsequent hat triggers in this section
+            const nextHat = hatStartSamples.find((s) => s > startSample && s < endLimit);
+            const chokeFadeSamples = Math.max(1, Math.floor(0.004 * sampleRate));
+            if (nextHat !== undefined) {
+              endLimit = Math.min(endLimit, nextHat + chokeFadeSamples);
             }
-            const rawSig = metal * 0.45 + rng.nextNoise() * 0.55 * 0.7;
-            const filtered = lpFilter.process(hpFilter.process(rawSig));
-            const out = filtered * vel * Math.exp(-progress * 4.2);
-            left[sampleIdx] += out * drumsPanL;
-            right[sampleIdx] += out * drumsPanR;
-          }
-        } else {
-          // Closed Hat with Pitch Cents, Inharmonic Metallic Synthesis and Roll Duration Control
-          const durSec = ev.durationSec ? Math.max(0.012, Math.min(0.028, ev.durationSec)) : 0.025;
-          let durSamples = Math.floor(durSec * sampleRate);
-          if (startSample + durSamples > nextHatSample) {
-            durSamples = nextHatSample - startSample;
-          }
-          const vel = (currentVel / 127) * 0.082 * effectiveDrumsVol; // Synced with live preview
-          const inharmonicFreqs = [245, 306, 384, 422, 659, 866];
+            const durSamples = Math.max(1, endLimit - startSample);
+            const vel = (currentVel / 127) * 0.18 * effectiveDrumsVol;
 
-          const hpFilter = new BiquadFilter();
-          let cutoff = 6800;
-          if (ev.filterCurve) {
-            cutoff = ev.filterCurve.startHz;
-          }
-          hpFilter.setHighpass(Math.max(1000, cutoff), 1.0, sampleRate);
+            const hpFilter = new BiquadFilter();
+            hpFilter.setHighpass(kitCfg.openHatCutoff, 1.2, sampleRate);
 
-          const lpFilter = new BiquadFilter();
-          lpFilter.setLowpass(13500, 0.707, sampleRate);
+            for (let n = 0; n < durSamples; n++) {
+              const sampleIdx = startSample + n;
+              if (sampleIdx >= sectionEndSample) break;
 
-          // Pitch Rate Shift
-          const pitchRate = ev.pitchCents ? Math.pow(2, ev.pitchCents / 1200) : 1.0;
-
-          for (let n = 0; n < durSamples; n++) {
-            const sampleIdx = startSample + n;
-            if (sampleIdx >= totalSamples) break;
-
-            const progress = n / durSamples;
-            const t = n / sampleRate;
-            let metal = 0;
-            for (let f = 0; f < inharmonicFreqs.length; f++) {
-              metal += Math.sin(2 * Math.PI * inharmonicFreqs[f] * t * pitchRate) > 0 ? 0.08 : -0.08;
+              const progress = n / Math.max(1, Math.floor(durSec * sampleRate));
+              const t = n / sampleRate;
+              let metal = 0;
+              for (let f = 0; f < kitCfg.hatInharmonicFreqs.length; f++) {
+                metal += Math.sin(2 * Math.PI * kitCfg.hatInharmonicFreqs[f] * t) > 0 ? 0.12 : -0.12;
+              }
+              const rawSig =
+                metal * (kitCfg.hatMetalRatio * 0.85) +
+                rng.nextNoise() * (kitCfg.hatNoiseRatio * 1.15);
+              let env = vel * Math.exp(-progress * 4.5);
+              const remaining = durSamples - n;
+              if (remaining < chokeFadeSamples) {
+                env *= remaining / chokeFadeSamples;
+              }
+              hatBus[sampleIdx] += hpFilter.process(rawSig) * env;
             }
-            const rawSig = metal * 0.48 + rng.nextNoise() * 0.52 * 0.7;
-            const filtered = lpFilter.process(hpFilter.process(rawSig));
-            const out = filtered * vel * Math.exp(-progress * 14.0);
-            left[sampleIdx] += out * drumsPanL;
-            right[sampleIdx] += out * drumsPanR;
+          } else {
+            // Closed Hat with Kit-Aware Metallic Bank, Pitch Cents, Filter Sweep, & Choke
+            const durSec = 0.034;
+            let endLimit = Math.min(
+              startSample + Math.floor(durSec * sampleRate),
+              sectionEndSample
+            );
+            const nextHat = hatStartSamples.find((s) => s > startSample && s < endLimit);
+            const chokeFadeSamples = Math.max(1, Math.floor(0.0025 * sampleRate));
+            if (nextHat !== undefined) {
+              endLimit = Math.min(endLimit, nextHat + chokeFadeSamples);
+            }
+            const durSamples = Math.max(1, endLimit - startSample);
+            const vel = (currentVel / 127) * 0.15 * effectiveDrumsVol;
+
+            const hpFilter = new BiquadFilter();
+            const startCutoff = ev.filterCurve
+              ? Math.max(800, ev.filterCurve.startHz)
+              : kitCfg.hatFilterCutoff;
+            const endCutoff = ev.filterCurve
+              ? Math.max(800, ev.filterCurve.endHz)
+              : startCutoff;
+            hpFilter.setHighpass(startCutoff, 1.2, sampleRate);
+
+            const pitchRate = ev.pitchCents ? Math.pow(2, ev.pitchCents / 1200) : 1.0;
+
+            for (let n = 0; n < durSamples; n++) {
+              const sampleIdx = startSample + n;
+              if (sampleIdx >= sectionEndSample) break;
+
+              const progress = n / Math.max(1, Math.floor(durSec * sampleRate));
+              if (ev.filterCurve && n % 16 === 0) {
+                const c = startCutoff * Math.pow(endCutoff / startCutoff, Math.min(1, progress));
+                hpFilter.setHighpass(c, 1.2, sampleRate);
+              }
+              const t = n / sampleRate;
+              let metal = 0;
+              for (let f = 0; f < kitCfg.hatInharmonicFreqs.length; f++) {
+                metal +=
+                  Math.sin(2 * Math.PI * kitCfg.hatInharmonicFreqs[f] * t * pitchRate) > 0
+                    ? 0.12
+                    : -0.12;
+              }
+              const rawSig =
+                metal * kitCfg.hatMetalRatio + rng.nextNoise() * kitCfg.hatNoiseRatio;
+              let env = vel * Math.exp(-progress * 13.0);
+              const remaining = durSamples - n;
+              if (remaining < chokeFadeSamples) {
+                env *= remaining / chokeFadeSamples;
+              }
+              hatBus[sampleIdx] += hpFilter.process(rawSig) * env;
+            }
           }
-        }
-      });
+        });
+      }
+    } // End of canonical section loop
+  } // End of explicit passes
+
+  // --- 3.5. HI-HAT BUS PEAK LIMITER (Eliminates 1/32 roll stacking distortion) ---
+  {
+    const hatThreshold = 0.28;
+    const hatReleaseCoeff = Math.exp(-1 / Math.max(1, 0.03 * sampleRate));
+    let hatEnv = 0;
+    for (let i = 0; i < totalSamples; i++) {
+      const h = hatBus[i];
+      const absH = Math.abs(h);
+      hatEnv = absH > hatEnv ? absH : hatEnv * hatReleaseCoeff;
+      const gain = hatEnv > hatThreshold ? hatThreshold / hatEnv : 1.0;
+      const limitedHat = h * gain;
+      left[i] += limitedHat;
+      right[i] += limitedHat;
     }
-  } // End of canonical section loop
-} // End of explicit passes
+  }
 
-  // --- 4. MASTER BUS (DC Blocker + Soft-Clipper + Peak Limiter) ---
+  // --- 3.8. CHRONOLOGICAL DAMPED STEREO MELODY DELAY (Zero cross-section bleed) ---
+  {
+    const delaySamples = Math.max(1, Math.round(stepDuration * 1.5 * sampleRate));
+    const delayBufL = new Float32Array(delaySamples);
+    const delayBufR = new Float32Array(delaySamples);
+    const delayHpL = new BiquadFilter();
+    const delayHpR = new BiquadFilter();
+    const delayLpL = new BiquadFilter();
+    const delayLpR = new BiquadFilter();
+    delayHpL.setHighpass(280, 0.7, sampleRate);
+    delayHpR.setHighpass(280, 0.7, sampleRate);
+    delayLpL.setLowpass(3800, 0.7, sampleRate);
+    delayLpR.setLowpass(3800, 0.7, sampleRate);
+
+    let delayPos = 0;
+    const boundaryFadeSamples = Math.max(1, Math.floor(0.012 * sampleRate));
+    let wetMuteCountdown = 0;
+
+    for (let i = 0; i < totalSamples; i++) {
+      // At every arrangement section boundary, clear delay buffers cleanly so echoes never bleed across arrangements
+      if (sectionBoundarySamples.has(i)) {
+        delayBufL.fill(0);
+        delayBufR.fill(0);
+        delayHpL.reset();
+        delayHpR.reset();
+        delayLpL.reset();
+        delayLpR.reset();
+        wetMuteCountdown = boundaryFadeSamples;
+      }
+
+      const dryL = melodyDryL[i];
+      const dryR = melodyDryR[i];
+      const sendL = dryL * 0.18;
+      const sendR = dryR * 0.18;
+
+      const rawOutL = delayBufL[delayPos];
+      const rawOutR = delayBufR[delayPos];
+      const filtOutL = delayLpL.process(delayHpL.process(rawOutL));
+      const filtOutR = delayLpR.process(delayHpR.process(rawOutR));
+
+      delayBufL[delayPos] = sendL + filtOutR * 0.24;
+      delayBufR[delayPos] = sendR + filtOutL * 0.24;
+      delayPos = (delayPos + 1) % delaySamples;
+
+      let wetGain = 0.65;
+      if (wetMuteCountdown > 0) {
+        wetGain *= 1 - wetMuteCountdown / boundaryFadeSamples;
+        wetMuteCountdown--;
+      }
+
+      left[i] += dryL + filtOutL * wetGain;
+      right[i] += dryR + filtOutR * wetGain;
+    }
+  }
+
+  // --- 4. MASTER BUS (DC Blocker + Soft-Clipper + Envelope Peak Limiter + -1.0 dBFS Ceiling) ---
   let dcPrevX_L = 0;
   let dcPrevY_L = 0;
   let dcPrevX_R = 0;
   let dcPrevY_R = 0;
 
+  const ceiling = MASTER_BUS_CONFIG.peakCeiling;
+  const threshold = MASTER_BUS_CONFIG.softClipThreshold;
+  const limAttackCoeff = Math.exp(-1 / Math.max(1, 0.0005 * sampleRate));
+  const limReleaseCoeff = Math.exp(-1 / Math.max(1, 0.06 * sampleRate));
+  let limiterEnv = 0;
+
   for (let i = 0; i < totalSamples; i++) {
     // DC Blocker (R = MASTER_BUS_CONFIG.dcBlockerR)
-    const xL = left[i];
+    const xL = Number.isFinite(left[i]) ? left[i] : 0;
     const yL = xL - dcPrevX_L + MASTER_BUS_CONFIG.dcBlockerR * dcPrevY_L;
     dcPrevX_L = xL;
     dcPrevY_L = yL;
 
-    const xR = right[i];
+    const xR = Number.isFinite(right[i]) ? right[i] : 0;
     const yR = xR - dcPrevX_R + MASTER_BUS_CONFIG.dcBlockerR * dcPrevY_R;
     dcPrevX_R = xR;
     dcPrevY_R = yR;
 
-    // 1. Soft-Clipper Stage (Smooth analog saturation threshold)
+    // 1. Soft-Clipper Stage (Smooth analog saturation above softClipThreshold)
     const peak = Math.max(Math.abs(yL), Math.abs(yR));
     let softGain = 1.0;
-    const threshold = MASTER_BUS_CONFIG.softClipThreshold;
     if (peak > threshold) {
-      softGain = threshold + (peak - threshold) / (1 + (peak - threshold) * 2.0);
+      softGain = threshold + (peak - threshold) / (1 + (peak - threshold) * 2.5);
       softGain /= peak;
     }
 
     let outL = yL * softGain;
     let outR = yR * softGain;
 
-    // 2. True Peak Limiter (Hard ceiling at -1.0 dBFS / peakCeiling)
-    const ceiling = MASTER_BUS_CONFIG.peakCeiling;
-    const postPeak = Math.max(Math.abs(outL), Math.abs(outR));
-    if (postPeak > ceiling) {
-      const limitScale = ceiling / postPeak;
-      outL *= limitScale;
-      outR *= limitScale;
+    // 2. Smooth Stereo-Linked Envelope Peak Limiter (eliminates harsh digital clipping)
+    const postSoftPeak = Math.max(Math.abs(outL), Math.abs(outR));
+    limiterEnv =
+      postSoftPeak > limiterEnv
+        ? postSoftPeak + (limiterEnv - postSoftPeak) * limAttackCoeff
+        : postSoftPeak + (limiterEnv - postSoftPeak) * limReleaseCoeff;
+
+    if (limiterEnv > ceiling) {
+      const envScale = ceiling / limiterEnv;
+      outL *= envScale;
+      outR *= envScale;
+    }
+
+    // 3. True Peak Hard Safety Ceiling (-1.0 dBFS)
+    const finalPeak = Math.max(Math.abs(outL), Math.abs(outR));
+    if (finalPeak > ceiling) {
+      const safetyScale = ceiling / finalPeak;
+      outL *= safetyScale;
+      outR *= safetyScale;
     }
 
     left[i] = outL;

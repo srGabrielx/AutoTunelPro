@@ -29,11 +29,14 @@ export type ArtistPresetId =
   | "13-bobmarley-roots"
   | "14-nas-nystate"
   | "15-kendrick-dna"
-  | "16-skrillex-bangarang";
+  | "16-skrillex-bangarang"
+  | "17-natal-trapbell"
+  | "18-natal-lofi"
+  | "19-natal-funk";
 
-export type MelodySynthType = "lead" | "pad" | "pluck" | "arp" | "brass" | "keys" | "bell" | "flute" | "strings" | "choir";
+export type MelodySynthType = "lead" | "pad" | "pluck" | "arp";
 
-export type BassOctave = -48 | -36 | -24 | -12; // Sub, C0, C1, C2
+export type BassOctave = -36 | -24 | -12; // C0, C1, C2
 export type BassDrive = "clean" | "warm" | "overdrive";
 
 export type DrumPatternMode = "standard" | "half-time" | "double-time" | "triplet-rolls";
@@ -85,11 +88,10 @@ export interface MelodyLayer {
   result: MelodyResult | null;
 }
 
-/** Per-track volume/mute/pan configuration, keyed by track ID */
+/** Per-track volume/mute configuration, keyed by track ID */
 export interface TrackSettings {
   volume: number;  // 0 to 1, default 0.8
   muted: boolean;
-  pan?: number;    // -1 (Full Left) to +1 (Full Right), default 0 (Center)
 }
 
 /** Discriminated union for individually-added drum element tracks */

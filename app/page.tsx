@@ -1,5 +1,5 @@
-import LandingPage from "../components/LandingPage";
+import BeatStudio from "../components/BeatStudio";
 
 export default function Home() {
-  return <LandingPage />;
+  return <BeatStudio />;
 }

@@ -39,21 +39,21 @@ export function generateBass(
     const notesInBlock = Math.max(1, Math.floor(16 * rhythmDensity));
     const stepSize = Math.floor(block.durationTicks / notesInBlock);
 
-    const octaveJumpProb = (plan.bassProfile?.octaveJumpProbability ?? 0.15) * 0.1; // Less octave jumps for lower bass
-    const sustainRatio = (plan.bassProfile?.sustainRatio ?? 1.0) * 1.5; // Longer, more sustained "dum/pur" phrases
+    const octaveJumpProb = plan.bassProfile?.octaveJumpProbability ?? 0.15;
+    const sustainRatio = plan.bassProfile?.sustainRatio ?? 1.0;
     const bassType = plan.bassProfile?.type ?? '808';
 
-    for (let i = 0; i < 1; i++) { // Only allow ONE long sustained note per block
+    for (let i = 0; i < notesInBlock; i++) {
       if (currentTick >= endTick) break;
 
       // Octave jump if permitted by profile
       const applyOctaveJump = rng.next() < octaveJumpProb;
-      // Força o 808 para a oitava de sub-grave (C1=24 até B1=35)
-      let bassNote = (block.rootNote % 12) + 24;
-      if (applyOctaveJump) bassNote += 12;
-      const duration = Math.min(block.durationTicks, 1920); // Hold for the entire block duration, max 1 bar
+      const octaveOffset = applyOctaveJump ? 0 : -12; // Base root -12, with occasional upper octave
+      const bassNote = block.rootNote + octaveOffset;
+      const baseDuration = Math.min(stepSize, 480);
+      const duration = Math.max(120, Math.floor(baseDuration * sustainRatio));
       
-      const restProb = plan.bassProfile?.restProbability ?? 0.15; // Extremely low rest probability for a fluid groove
+      const restProb = plan.bassProfile?.restProbability ?? ((plan.bassProfile?.syncWithKick ?? 0.5) > 0.6 ? 0.9 : 0.6);
       const isRest = rng.next() > restProb;
 
       if (!isRest) {
@@ -73,7 +73,7 @@ export function generateBass(
         });
       }
       
-      currentTick += block.durationTicks;
+      currentTick += stepSize;
     }
   }
 
