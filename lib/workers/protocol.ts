@@ -5,6 +5,8 @@ import type {
   DrumKitMode,
   DrumPatternMode,
   DrumResult,
+  HatFxMode,
+  MasterProfileId,
   MelodyLayer,
   MelodyResult,
   MelodySynthType,
@@ -160,6 +162,10 @@ export interface ExportWavPayload {
   tailSeconds?: number;
   bassDrive?: BassDrive;
   drumKit?: DrumKitMode;
+  masterProfile?: MasterProfileId;
+  reverbAmount?: number;
+  delayAmount?: number;
+  hatFxMode?: HatFxMode;
   trackSettings?: Record<string, TrackSettings>;
   filename?: string;
 }

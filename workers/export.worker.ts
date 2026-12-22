@@ -113,6 +113,10 @@ workerScope.onmessage = (event: MessageEvent<WorkerRequest>) => {
         tailSeconds: p.tailSeconds,
         bassDrive: p.bassDrive ?? "warm",
         drumKit: p.drumKit ?? "trap-808",
+        masterProfile: p.masterProfile ?? "studio-punch",
+        reverbAmount: p.reverbAmount,
+        delayAmount: p.delayAmount,
+        hatFxMode: p.hatFxMode ?? "trap-rolls",
         trackSettings: p.trackSettings,
         sampleRate: 44100,
       });

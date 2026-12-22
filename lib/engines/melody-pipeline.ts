@@ -97,33 +97,74 @@ function selectProgression(ctx: PipelineContext): ChordDegrees[] {
 // STAGE 3: GENERATE MOTIF
 // ============================================================
 
+// Genre-calibrated 1-beat rhythmic cells (strictly ascending offsets inside 0..3, zero collisions)
+const RHYTHM_CELLS: Record<"trap" | "groove" | "soul", Array<{ offsets: number[]; durations: number[] }>> = {
+  trap: [
+    { offsets: [0, 2, 3], durations: [2, 1, 1] },
+    { offsets: [0, 3], durations: [3, 1] },
+    { offsets: [0, 2], durations: [2, 2] },
+    { offsets: [0, 1, 3], durations: [1, 2, 1] },
+    { offsets: [0, 1, 2], durations: [1, 1, 2] },
+  ],
+  groove: [
+    { offsets: [0, 2, 3], durations: [2, 1, 1] },
+    { offsets: [0, 1, 3], durations: [1, 2, 1] },
+    { offsets: [0, 3], durations: [2, 1] },
+    { offsets: [0, 2], durations: [2, 2] },
+  ],
+  soul: [
+    { offsets: [0, 2], durations: [2, 2] },
+    { offsets: [0, 3], durations: [3, 1] },
+    { offsets: [0, 2, 3], durations: [2, 1, 2] },
+    { offsets: [0, 1, 3], durations: [1, 2, 2] },
+  ],
+};
+
+function getRhythmCellFamily(style: StyleId): "trap" | "groove" | "soul" {
+  if (style === "funk" || style === "amapiano") return "groove";
+  if (style === "boombap-default" || style === "hip-hop" || style === "reggae-default") return "soul";
+  return "trap";
+}
+
 /**
- * Creates a short melodic seed (motif) of 2-4 notes.
- * The motif uses chord tones of the first chord and stepwise motion.
+ * Creates a clean, non-colliding melodic seed (motif) of 2-3 notes.
+ * Starts on a strong chord tone and moves with expressive stepwise/chord-tone motion.
  */
 function generateMotif(ctx: PipelineContext, chordTones: number[]): MotifNote[] {
-  const motifLength = pick(ctx.random, ctx.profile.motifLengths);
+  const family = getRhythmCellFamily(ctx.style);
+  const cells = RHYTHM_CELLS[family];
+  // Lower complexity favors spacious 2-note hooks; higher complexity unlocks 3-note syncopations
+  const eligibleCells =
+    ctx.complexity <= 2
+      ? cells.filter((c) => c.offsets.length <= 2)
+      : cells;
+  const chosenCell = pick(ctx.random, eligibleCells.length > 0 ? eligibleCells : cells);
   const motif: MotifNote[] = [];
 
-  // Start on a chord tone
+  // Start on a strong chord tone (root, 3rd, or 5th)
   let currentDegree = chordTones[Math.floor(ctx.random() * chordTones.length)];
+  const primaryDirection = ctx.random() > 0.45 ? 1 : -1;
 
-  for (let i = 0; i < motifLength; i++) {
-    const offset = i * (ctx.random() > ctx.profile.syncopation ? 2 : 1);
-    const duration = ctx.random() > ctx.profile.longNoteProbability
-      ? ctx.profile.durations[0]
-      : ctx.profile.durations[1];
+  for (let i = 0; i < chosenCell.offsets.length; i++) {
+    const offset = chosenCell.offsets[i];
+    const baseDur = chosenCell.durations[i] ?? 1;
+    const duration =
+      ctx.random() < ctx.profile.longNoteProbability
+        ? Math.max(baseDur, ctx.profile.durations[1] ?? baseDur)
+        : baseDur;
 
     motif.push({
-      offset: Math.min(offset, 3), // keep within a beat
+      offset,
       degree: currentDegree,
       duration,
     });
 
-    // Move to next note: prefer stepwise motion (±1 degree)
-    const direction = ctx.random() > 0.5 ? 1 : -1;
-    const stepSize = ctx.random() > 0.7 ? 2 : 1; // occasional skip
-    currentDegree = ((currentDegree + direction * stepSize) % ctx.scaleSize + ctx.scaleSize) % ctx.scaleSize;
+    // Prefer musical stepwise motion or expressive 3rd leap within scale
+    const keepDirection = ctx.random() > 0.35;
+    const direction = keepDirection ? primaryDirection : -primaryDirection;
+    const stepSize = ctx.random() > 0.72 ? 2 : 1;
+    currentDegree =
+      (((currentDegree + direction * stepSize) % ctx.scaleSize) + ctx.scaleSize) % ctx.scaleSize;
   }
 
   return motif;
@@ -134,8 +175,11 @@ function generateMotif(ctx: PipelineContext, chordTones: number[]): MotifNote[] 
 // ============================================================
 
 /**
- * Takes the motif and develops it across 4 beats (phrases), applying
- * variation techniques: transposition, inversion, rhythmic shift, omission.
+ * Develops the motif across 4 beats using a coherent A-A'-B-C musical hook arc:
+ *  - Beat 0 (Call): States the motif clearly on chord tones.
+ *  - Beat 1 (Echo): Transposes the motif smoothly to Beat 1's harmony.
+ *  - Beat 2 (Peak): Lifts tension / inverts contour for emotional climax.
+ *  - Beat 3 (Cadence): Resolves cleanly toward tonic/fifth with optional turnaround pickup.
  */
 function developPhrases(
   ctx: PipelineContext,
@@ -145,18 +189,22 @@ function developPhrases(
   const notes: MelodyNote[] = [];
   const beatsPerBar = 4;
   const stepsPerBeat = 4;
+  const motifRoot = progression[0].tones[0];
 
   for (let beat = 0; beat < beatsPerBar; beat++) {
     const beatStart = beat * stepsPerBeat;
-    const chord = progression[beat];
-    // Determine variation type for this beat
-    const variationType = ctx.random();
+    const chord = progression[beat] ?? progression[0];
+    const chordRoot = chord.tones[0];
 
     for (let i = 0; i < motif.length; i++) {
       const motifNote = motif[i];
 
-      // Apply rest probability (don't rest on beat 0 of the first beat)
-      if (beat > 0 && i > 0 && ctx.random() < ctx.profile.restProbability) {
+      // Give phrases natural breathing room on non-anchor notes (never rest beat 0 start)
+      const restChance =
+        beat === 3 && i === motif.length - 1
+          ? ctx.profile.restProbability * 0.65
+          : ctx.profile.restProbability;
+      if (beat > 0 && i > 0 && ctx.random() < restChance) {
         continue;
       }
 
@@ -164,75 +212,85 @@ function developPhrases(
       let step = beatStart + motifNote.offset;
       if (step >= 16) continue;
 
-      // Skip if we already have a note on this step
       if (notes.some((n) => n.step === step)) {
         step += 1;
         if (step >= 16 || notes.some((n) => n.step === step)) continue;
       }
 
-      // Determine the actual degree based on variation
+      // Structured hook arc per beat
       let degree = motifNote.degree;
-
-      if (variationType < 0.3) {
-        // Transposition: shift motif degrees to fit current chord
-        const chordRoot = chord.tones[0];
-        const motifRoot = progression[0].tones[0];
+      if (beat === 1) {
+        // Beat 1: Harmonic echo transposed to current chord
         const shift = chordRoot - motifRoot;
-        degree = ((degree + shift) % ctx.scaleSize + ctx.scaleSize) % ctx.scaleSize;
-      } else if (variationType < 0.55) {
-        // Inversion: reverse the melodic direction
-        const centerDegree = motif[0].degree;
-        const originalOffset = motifNote.degree - centerDegree;
-        degree = ((centerDegree - originalOffset) % ctx.scaleSize + ctx.scaleSize) % ctx.scaleSize;
-      } else if (variationType < 0.75) {
-        // Chord tone substitution on strong positions
-        if (i === 0 || step % 4 === 0) {
-          // Use a chord tone of the current chord
+        degree = (((degree + shift) % ctx.scaleSize) + ctx.scaleSize) % ctx.scaleSize;
+      } else if (beat === 2) {
+        // Beat 2: Emotional peak — melodic lift or inversion
+        if (ctx.random() < 0.55) {
+          const lift = 1 + (ctx.random() > 0.65 ? 1 : 0);
+          degree = (((degree + lift) % ctx.scaleSize) + ctx.scaleSize) % ctx.scaleSize;
+        } else {
+          const centerDegree = motif[0].degree;
+          const originalOffset = motifNote.degree - centerDegree;
+          degree =
+            (((centerDegree - originalOffset) % ctx.scaleSize) + ctx.scaleSize) % ctx.scaleSize;
+        }
+      } else if (beat === 3) {
+        // Beat 3: Cadential resolution anchoring back to chord tones / tonic
+        if (i === 0) {
           degree = chord.tones[Math.floor(ctx.random() * chord.tones.length)];
+        } else if (i === motif.length - 1) {
+          // Turnaround leading note back into beat 0 tonic
+          degree =
+            ctx.random() > 0.4
+              ? progression[0].tones[0]
+              : findNearestChordTone(degree, chord.tones, ctx.scaleSize);
+        } else {
+          const shift = chordRoot - motifRoot;
+          degree = (((degree + shift) % ctx.scaleSize) + ctx.scaleSize) % ctx.scaleSize;
         }
       }
-      // else: exact repetition of original motif
 
-      // Strong beats (step 0, 4, 8, 12) should prefer chord tones
+      // Strong beats (step 0, 4, 8, 12) anchor firmly to harmony
       const isStrongBeat = step % 4 === 0;
-      if (isStrongBeat && ctx.random() > 0.3) {
-        // Snap to nearest chord tone
+      if (isStrongBeat && ctx.random() > 0.15) {
         degree = findNearestChordTone(degree, chord.tones, ctx.scaleSize);
       }
 
-      // Convert degree to MIDI note
       const interval = ctx.scaleIntervals[degree % ctx.scaleSize];
-
-      // Octave placement based on register range and contour
       const octaveOffset = selectOctave(ctx, beat);
       const midiNote = ctx.root + interval + octaveOffset;
 
-      // Duration
-      const duration = motifNote.duration;
-
-      // Base velocity with beat emphasis
-      const baseVelocity = isStrongBeat ? 95 : (step % 2 === 0 ? 85 : 75);
+      // Phrase-aware velocity shaping
+      const baseVelocity = isStrongBeat
+        ? beat === 0 || beat === 2
+          ? 98
+          : 92
+        : step % 2 === 0
+          ? 86
+          : 76;
 
       notes.push({
         step,
         note: midiNote,
         velocity: baseVelocity,
-        duration,
+        duration: motifNote.duration,
       });
     }
 
-    // Add a passing tone on weak beats for higher complexity
-    if (ctx.complexity >= 4 && ctx.random() > 0.5) {
-      const weakStep = beatStart + (ctx.random() > 0.5 ? 1 : 3);
+    // Subtle syncopated grace/passing ornament on higher complexity (never crowds downbeat)
+    if (ctx.complexity >= 4 && beat !== 0 && ctx.random() > 0.58) {
+      const weakStep = beatStart + (ctx.random() > 0.45 ? 3 : 1);
       if (weakStep < 16 && !notes.some((n) => n.step === weakStep)) {
-        // Passing tone: use a non-chord scale degree
-        const passingDegree = Math.floor(ctx.random() * ctx.scaleSize);
+        const anchorDegree = chord.tones[Math.floor(ctx.random() * chord.tones.length)];
+        const neighborOffset = ctx.random() > 0.5 ? 1 : -1;
+        const passingDegree =
+          (((anchorDegree + neighborOffset) % ctx.scaleSize) + ctx.scaleSize) % ctx.scaleSize;
         const passingInterval = ctx.scaleIntervals[passingDegree];
         const octave = selectOctave(ctx, beat);
         notes.push({
           step: weakStep,
           note: ctx.root + passingInterval + octave,
-          velocity: 70,
+          velocity: 72,
           duration: 1,
         });
       }

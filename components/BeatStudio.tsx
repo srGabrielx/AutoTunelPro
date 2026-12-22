@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback, memo, useSyncExternalStore } from "react";
-import { Snowflake, TreePine } from "lucide-react";
+import React, { useState, useEffect, useRef, useCallback, useMemo, memo, useSyncExternalStore } from "react";
+import { SlidersHorizontal, Snowflake, Sparkles, TreePine } from "lucide-react";
 import { ChristmasGarland, ChristmasOverlay } from "./ChristmasOverlay";
 import type {
   ArtistPresetId,
@@ -11,6 +11,8 @@ import type {
   DrumKitMode,
   DrumPatternMode,
   DrumResult,
+  HatFxMode,
+  MasterProfileId,
   MelodyLayer,
   MelodySynthType,
   ScaleId,
@@ -21,7 +23,11 @@ import { downloadMidiBlob } from "../lib/export/midi";
 import { downloadWavBlob } from "../lib/export/wav";
 import { downloadZipBlob } from "../lib/export/zip-builder";
 import { ARTIST_PRESETS, KEYS, SCALES, type ArtistPresetConfig } from "../lib/music/styles";
-import { normalizeBassMidi } from "../lib/music/synthesis-presets";
+import {
+  HAT_FX_CONFIGS,
+  MASTER_PROFILES,
+  normalizeBassMidi,
+} from "../lib/music/synthesis-presets";
 import {
   ArrangementBlockData,
   CompositionTimelineMetadata,
@@ -258,14 +264,63 @@ function deterministicIndex(
   return deriveSeed(String(seed), `${variation}:${namespace}`) % length;
 }
 
-let layerCounter = 0;
+const CHRISTMAS_STORAGE_KEY = "autotunel_christmas_mode";
+const CHRISTMAS_CHANGE_EVENT = "autotunel-christmas-change";
+const USER_PRESETS_STORAGE_KEY = "autotunel_user_presets";
+const USER_PRESETS_CHANGE_EVENT = "autotunel-user-presets-change";
+
+function subscribeChristmasMode(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(CHRISTMAS_CHANGE_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(CHRISTMAS_CHANGE_EVENT, onStoreChange);
+  };
+}
+
+function getChristmasModeSnapshot(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem(CHRISTMAS_STORAGE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function getChristmasModeServerSnapshot(): boolean {
+  return true;
+}
+
+function subscribeUserPresets(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(USER_PRESETS_CHANGE_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(USER_PRESETS_CHANGE_EVENT, onStoreChange);
+  };
+}
+
+function getUserPresetsSnapshot(): string {
+  if (typeof window === "undefined") return "{}";
+  try {
+    return window.localStorage.getItem(USER_PRESETS_STORAGE_KEY) || "{}";
+  } catch {
+    return "{}";
+  }
+}
+
+function getUserPresetsServerSnapshot(): string {
+  return "{}";
+}
+
 function createLayerId(existingIds: readonly string[] = []): string {
-  let candidate: string;
-  do {
-    layerCounter += 1;
-    candidate = `layer-${layerCounter}`;
-  } while (existingIds.includes(candidate));
-  return candidate;
+  let index = 1;
+  while (existingIds.includes(`layer-${index}`)) {
+    index += 1;
+  }
+  return `layer-${index}`;
 }
 
 function createDefaultLayer(
@@ -582,17 +637,26 @@ export default function BeatStudio() {
   // Preset Browser Modal State
   const [isPresetBrowserOpen, setIsPresetBrowserOpen] = useState(false);
   const [presetCategory, setPresetCategory] = useState<string>("Trap");
-  const [userPresets, setUserPresets] = useState<Record<string, ArtistPresetConfig>>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem("autotunel_user_presets");
-        return saved ? JSON.parse(saved) : {};
-      } catch {
-        return {};
-      }
+  const userPresetsJson = useSyncExternalStore(
+    subscribeUserPresets,
+    getUserPresetsSnapshot,
+    getUserPresetsServerSnapshot,
+  );
+  const userPresets = useMemo<Record<string, ArtistPresetConfig>>(() => {
+    try {
+      const parsed = JSON.parse(userPresetsJson);
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, ArtistPresetConfig>) : {};
+    } catch {
+      return {};
     }
-    return {};
-  });
+  }, [userPresetsJson]);
+  const saveUserPresets = useCallback((next: Record<string, ArtistPresetConfig>) => {
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem(USER_PRESETS_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new Event(USER_PRESETS_CHANGE_EVENT));
+    } catch {}
+  }, []);
 
   // Draggable FAB state
   const [fabPos, setFabPos] = useState<{ x: number; y: number } | null>(null);
@@ -706,25 +770,25 @@ export default function BeatStudio() {
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [error, setError] = useState("");
   const christmasMode = useSyncExternalStore(
-    (onStoreChange) => {
-      if (typeof window === "undefined") return () => {};
-      window.addEventListener("storage", onStoreChange);
-      window.addEventListener("autotunel-christmas-change", onStoreChange);
-      return () => {
-        window.removeEventListener("storage", onStoreChange);
-        window.removeEventListener("autotunel-christmas-change", onStoreChange);
-      };
-    },
-    () => (typeof window === "undefined" ? true : window.localStorage.getItem("autotunel_christmas_mode") !== "0"),
-    () => true,
+    subscribeChristmasMode,
+    getChristmasModeSnapshot,
+    getChristmasModeServerSnapshot,
   );
 
   const toggleChristmasMode = useCallback(() => {
     if (typeof window === "undefined") return;
-    const current = window.localStorage.getItem("autotunel_christmas_mode") !== "0";
-    window.localStorage.setItem("autotunel_christmas_mode", current ? "0" : "1");
-    window.dispatchEvent(new Event("autotunel-christmas-change"));
+    const current = getChristmasModeSnapshot();
+    try {
+      window.localStorage.setItem(CHRISTMAS_STORAGE_KEY, current ? "0" : "1");
+      window.dispatchEvent(new Event(CHRISTMAS_CHANGE_EVENT));
+    } catch {}
   }, []);
+
+  // Master FX & Sound Engine State (Live Web Audio + WAV DSP Parity)
+  const [masterProfile, setMasterProfile] = useState<MasterProfileId>("studio-punch");
+  const [reverbAmount, setReverbAmount] = useState<number>(MASTER_PROFILES["studio-punch"].reverbSend);
+  const [delayAmount, setDelayAmount] = useState<number>(MASTER_PROFILES["studio-punch"].delaySend);
+  const [hatFxMode, setHatFxMode] = useState<HatFxMode>("trap-rolls");
 
   // Playback state
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode | null>(null);
@@ -737,6 +801,10 @@ export default function BeatStudio() {
   const generationEpochRef = useRef(0);
   const selectiveEpochRef = useRef<Record<string, number>>({});
   const sessionHydratedRef = useRef(false);
+  const isPlaybackSectionSyncRef = useRef(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const vuLeftRef = useRef<HTMLDivElement | null>(null);
+  const vuRightRef = useRef<HTMLDivElement | null>(null);
 
   // Keep state refs for immediate access
   const stateRef = useRef({
@@ -770,6 +838,10 @@ export default function BeatStudio() {
     generationIdentity,
     compositionTimeline,
     artistPreset,
+    masterProfile,
+    reverbAmount,
+    delayAmount,
+    hatFxMode,
   });
 
   useEffect(() => {
@@ -804,6 +876,10 @@ export default function BeatStudio() {
       generationIdentity,
       compositionTimeline,
       artistPreset,
+      masterProfile,
+      reverbAmount,
+      delayAmount,
+      hatFxMode,
     };
   }, [
     bpm,
@@ -836,6 +912,10 @@ export default function BeatStudio() {
     generationIdentity,
     compositionTimeline,
     artistPreset,
+    masterProfile,
+    reverbAmount,
+    delayAmount,
+    hatFxMode,
   ]);
 
   const resolvePlaybackBlocks = useCallback((
@@ -860,6 +940,8 @@ export default function BeatStudio() {
     ) return;
     const block = state.arrangementBlocks[sectionIndex];
     if (!block) return;
+    // Mark as passive UI display sync so live-params & persistence effects never stutter audio on bar transitions
+    isPlaybackSectionSyncRef.current = true;
     setCurrentBlockIndex(sectionIndex);
     setBass(block.bass);
     setDrums(block.drums);
@@ -891,13 +973,72 @@ export default function BeatStudio() {
     audioEngineRef.current.setTrackVolume(id, vol);
   }, []);
 
+  const handleMasterProfileChange = useCallback((profile: MasterProfileId) => {
+    setMasterProfile(profile);
+    const cfg = MASTER_PROFILES[profile] ?? MASTER_PROFILES["studio-punch"];
+    setReverbAmount(cfg.reverbSend);
+    setDelayAmount(cfg.delaySend);
+    audioEngineRef.current.setMasterProfile(profile);
+  }, []);
+
+  // Sync live Master FX parameters smoothly without stopping audio
+  useEffect(() => {
+    audioEngineRef.current.setMasterProfile(masterProfile);
+  }, [masterProfile]);
+
+  useEffect(() => {
+    audioEngineRef.current.setReverbAmount(reverbAmount);
+  }, [reverbAmount]);
+
+  useEffect(() => {
+    audioEngineRef.current.setDelayAmount(delayAmount);
+  }, [delayAmount]);
+
+  useEffect(() => {
+    audioEngineRef.current.setHatFxMode(hatFxMode);
+  }, [hatFxMode]);
+
+  // 60FPS Hardware-Accelerated Stereo Master VU Meter (Zero React re-renders)
+  useEffect(() => {
+    if (!playbackMode) {
+      if (vuLeftRef.current) vuLeftRef.current.style.transform = "scaleX(0)";
+      if (vuRightRef.current) vuRightRef.current.style.transform = "scaleX(0)";
+      return;
+    }
+
+    let rafId: number | null = null;
+    let smoothL = 0;
+    let smoothR = 0;
+
+    const tick = () => {
+      const levels = audioEngineRef.current.getMasterLevels();
+      smoothL = levels.left > smoothL ? levels.left : smoothL * 0.86 + levels.left * 0.14;
+      smoothR = levels.right > smoothR ? levels.right : smoothR * 0.86 + levels.right * 0.14;
+
+      if (vuLeftRef.current) {
+        vuLeftRef.current.style.transform = `scaleX(${Math.min(1, Math.max(0, smoothL)).toFixed(3)})`;
+      }
+      if (vuRightRef.current) {
+        vuRightRef.current.style.transform = `scaleX(${Math.min(1, Math.max(0, smoothR)).toFixed(3)})`;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (vuLeftRef.current) vuLeftRef.current.style.transform = "scaleX(0)";
+      if (vuRightRef.current) vuRightRef.current.style.transform = "scaleX(0)";
+    };
+  }, [playbackMode]);
+
   // Start playback helper with sample-accurate lookahead
   const startPlayback = useCallback((mode: PlaybackMode) => {
     stopPlayback();
     setPlaybackMode(mode);
 
     const s = stateRef.current;
-    // Apply current track volumes & mute states before playback start
+    // Apply current track volumes, mute states, and Master FX before playback start
     if (s.trackSettings) {
       Object.entries(s.trackSettings).forEach(([id, cfg]) => {
         if (cfg.muted) {
@@ -926,6 +1067,10 @@ export default function BeatStudio() {
       muteDrums: s.muteDrums,
       bassDrive: s.bassDrive,
       drumKit: s.drumKit,
+      masterProfile: s.masterProfile,
+      reverbAmount: s.reverbAmount,
+      delayAmount: s.delayAmount,
+      hatFxMode: s.hatFxMode,
       blocks: activeBlocks,
       onStop: () => {
         setPlaybackMode(null);
@@ -947,6 +1092,54 @@ export default function BeatStudio() {
       }
     }
   }, [stopPlayback, resolvePlaybackBlocks]);
+
+  // Keyboard shortcuts (Spacebar play/stop, Escape closes menus) & Export outside-click
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsExportOpen(false);
+        setIsAddTrackMenuOpen(false);
+        setIsPresetBrowserOpen(false);
+        return;
+      }
+      if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === "INPUT"
+          || tag === "TEXTAREA"
+          || tag === "SELECT"
+          || tag === "BUTTON"
+          || target?.isContentEditable
+          || isPresetBrowserOpen
+        ) {
+          return;
+        }
+        const s = stateRef.current;
+        const hasAudio = s.melodyLayers.some((l) => l.result) || s.bass !== null || s.drums !== null;
+        if (!hasAudio) return;
+        e.preventDefault();
+        if (s.playbackMode !== null) {
+          stopPlayback();
+        } else {
+          startPlayback("all");
+        }
+      }
+    };
+
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setIsExportOpen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handleOutsideClick);
+    };
+  }, [isPresetBrowserOpen, startPlayback, stopPlayback]);
 
   // BPM Input Handler (Live Tempo Update Without Stopping Music)
   const handleBpmChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -971,6 +1164,10 @@ export default function BeatStudio() {
 
   // Sync any live changes to playing audio smoothly without stopping playback
   useEffect(() => {
+    if (isPlaybackSectionSyncRef.current) {
+      isPlaybackSectionSyncRef.current = false;
+      return;
+    }
     if (playbackMode && audioEngineRef.current.getIsPlaying()) {
       audioEngineRef.current.updateLiveParams({
         bpm,
@@ -981,6 +1178,10 @@ export default function BeatStudio() {
         muteDrums,
         bassDrive,
         drumKit,
+        masterProfile,
+        reverbAmount,
+        delayAmount,
+        hatFxMode,
         blocks: resolvePlaybackBlocks(
           playbackMode,
           arrangementBlocks,
@@ -998,6 +1199,10 @@ export default function BeatStudio() {
     muteDrums,
     bassDrive,
     drumKit,
+    masterProfile,
+    reverbAmount,
+    delayAmount,
+    hatFxMode,
     playbackMode,
     arrangementBlocks,
     currentBlockIndex,
@@ -1249,6 +1454,7 @@ export default function BeatStudio() {
   }, [patchActiveBlock]);
 
   const toggleMelodyStep = useCallback((layerId: string, stepIdx: number) => {
+    let previewInfo: { note: number; synthType: MelodySynthType; style: StyleId } | null = null;
     setMelodyLayers((prev) => {
       const next = prev.map((layer) => {
         if (layer.id !== layerId || !layer.result) return layer;
@@ -1263,10 +1469,14 @@ export default function BeatStudio() {
           scaleIntervals.length,
         );
         const randomDegree = scaleIntervals[degreeIndex] || 0;
+        const notePitch = root + randomDegree;
+        if (!exists && !layer.muted) {
+          previewInfo = { note: notePitch, synthType: layer.synthType, style: layer.style };
+        }
 
         const updatedNotes = exists
           ? layer.result.notes.filter((n) => n.step !== stepIdx)
-          : [...layer.result.notes, { step: stepIdx, note: root + randomDegree, velocity: 90, duration: 1 }].sort(
+          : [...layer.result.notes, { step: stepIdx, note: notePitch, velocity: 90, duration: 1 }].sort(
               (a, b) => a.step - b.step
             );
         return { ...layer, result: { ...layer.result, notes: updatedNotes } };
@@ -1275,6 +1485,10 @@ export default function BeatStudio() {
       patchActiveBlock({ melodyResults });
       return next;
     });
+    if (previewInfo && !stateRef.current.playbackMode) {
+      const info = previewInfo as { note: number; synthType: MelodySynthType; style: StyleId };
+      audioEngineRef.current.previewMelodyNote(layerId, info.note, info.synthType, info.style);
+    }
   }, [patchActiveBlock]);
 
   // Worker-Powered Generator: Single Melody Layer
@@ -1518,6 +1732,9 @@ export default function BeatStudio() {
     const newBass = { ...bass, notes: updatedNotes };
     setBass(newBass);
     patchActiveBlock({ bass: newBass });
+    if (!exists && !muteBass && !stateRef.current.playbackMode) {
+      audioEngineRef.current.previewBassNote(deepNote, bassDrive);
+    }
   };
 
   // Drum step edit
@@ -1525,12 +1742,23 @@ export default function BeatStudio() {
     if (!drums) return;
     const currentHits = drums.hits.filter((h) => h.step === stepIdx);
     const updatedHits = drums.hits.filter((h) => h.step !== stepIdx);
-    if (currentHits.length === 0) updatedHits.push({ step: stepIdx, drum: "kick", velocity: 95 });
-    else if (currentHits.some((h) => h.drum === "kick")) updatedHits.push({ step: stepIdx, drum: "snare", velocity: 95 });
-    else if (currentHits.some((h) => h.drum === "snare")) updatedHits.push({ step: stepIdx, drum: "hat", velocity: 75 });
+    let addedDrum: "kick" | "snare" | "hat" | null = null;
+    if (currentHits.length === 0) {
+      updatedHits.push({ step: stepIdx, drum: "kick", velocity: 95 });
+      addedDrum = "kick";
+    } else if (currentHits.some((h) => h.drum === "kick")) {
+      updatedHits.push({ step: stepIdx, drum: "snare", velocity: 95 });
+      addedDrum = "snare";
+    } else if (currentHits.some((h) => h.drum === "snare")) {
+      updatedHits.push({ step: stepIdx, drum: "hat", velocity: 78 });
+      addedDrum = "hat";
+    }
     const newDrums = { ...drums, hits: updatedHits.sort((a, b) => a.step - b.step) };
     setDrums(newDrums);
     patchActiveBlock({ drums: newDrums });
+    if (addedDrum && !muteDrums && !stateRef.current.playbackMode) {
+      audioEngineRef.current.previewDrumHit(addedDrum, drumKit);
+    }
   };
 
   // Export MIDI / ZIP Stems (Processed in Worker with Zero-Copy ArrayBuffer Transfer)
@@ -1595,6 +1823,10 @@ export default function BeatStudio() {
         tailSeconds: 0,
         bassDrive,
         drumKit,
+        masterProfile: stateRef.current.masterProfile,
+        reverbAmount: stateRef.current.reverbAmount,
+        delayAmount: stateRef.current.delayAmount,
+        hatFxMode: stateRef.current.hatFxMode,
         trackSettings: stateRef.current.trackSettings,
         filename: `AutoTunel-${key}-${bpm}BPM-Master.wav`,
       });
@@ -1740,65 +1972,70 @@ export default function BeatStudio() {
       || arrangementBlocks.length === 0
     ) return;
 
-    const currentBlock = arrangementBlocks[currentBlockIndex] ?? arrangementBlocks[0];
-    const canonicalTimeline = buildCanonicalTimeline({
-      bpm,
-      melodyLayers,
-      blocks: arrangementBlocks,
-      muteBass,
-      muteDrums,
-    });
-    const resolvedTimeline: CompositionTimelineMetadata = {
-      ppq: 960,
-      totalSteps: canonicalTimeline.arrangementEndTick / TICKS_PER_STEP,
-      endTick: canonicalTimeline.arrangementEndTick,
-      arrangementEndTick: canonicalTimeline.arrangementEndTick,
-      hash: canonicalTimeline.timelineHash,
-    };
-    if (
-      compositionTimeline.hash !== resolvedTimeline.hash
-      || compositionTimeline.endTick !== resolvedTimeline.endTick
-    ) {
-      setCompositionTimeline(resolvedTimeline);
-    }
-    const snapshot: CompositionSessionSnapshot = {
-      snapshotVersion: COMPOSITION_SNAPSHOT_VERSION,
-      seed: compositionSeed,
-      seedLocked,
-      variationIndex,
-      compositionId: generationIdentity.generationId,
-      identity: generationIdentity,
-      timeline: resolvedTimeline,
-      controls: {
-        artistPreset: "custom",
+    // Debounce snapshot serialization & localStorage writes so real-time audio playback & sliders never stutter
+    const timer = window.setTimeout(() => {
+      const currentBlock = arrangementBlocks[currentBlockIndex] ?? arrangementBlocks[0];
+      const canonicalTimeline = buildCanonicalTimeline({
         bpm,
-        key,
-        globalScale,
-        complexity,
-        bassStyle,
-        bassOctave,
-        bassDrive,
-        drumStyle,
-        drumPattern,
-        drumKit,
-        swing: drumSwing,
-        rollDensity: drumRollDensity,
-        humanize: drumHumanize,
+        melodyLayers,
+        blocks: arrangementBlocks,
         muteBass,
         muteDrums,
-        isLooping,
-      },
-      melodyLayers,
-      trackSettings,
-      blocks: arrangementBlocks,
-      currentBlockId: currentBlock.id,
-    };
+      });
+      const resolvedTimeline: CompositionTimelineMetadata = {
+        ppq: 960,
+        totalSteps: canonicalTimeline.arrangementEndTick / TICKS_PER_STEP,
+        endTick: canonicalTimeline.arrangementEndTick,
+        arrangementEndTick: canonicalTimeline.arrangementEndTick,
+        hash: canonicalTimeline.timelineHash,
+      };
+      if (
+        compositionTimeline.hash !== resolvedTimeline.hash
+        || compositionTimeline.endTick !== resolvedTimeline.endTick
+      ) {
+        setCompositionTimeline(resolvedTimeline);
+      }
+      const snapshot: CompositionSessionSnapshot = {
+        snapshotVersion: COMPOSITION_SNAPSHOT_VERSION,
+        seed: compositionSeed,
+        seedLocked,
+        variationIndex,
+        compositionId: generationIdentity.generationId,
+        identity: generationIdentity,
+        timeline: resolvedTimeline,
+        controls: {
+          artistPreset: "custom",
+          bpm,
+          key,
+          globalScale,
+          complexity,
+          bassStyle,
+          bassOctave,
+          bassDrive,
+          drumStyle,
+          drumPattern,
+          drumKit,
+          swing: drumSwing,
+          rollDensity: drumRollDensity,
+          humanize: drumHumanize,
+          muteBass,
+          muteDrums,
+          isLooping,
+        },
+        melodyLayers,
+        trackSettings,
+        blocks: arrangementBlocks,
+        currentBlockId: currentBlock.id,
+      };
 
-    try {
-      localStorage.setItem(COMPOSITION_STORAGE_KEY, serializeCompositionSnapshot(snapshot));
-    } catch {
-      setError("Não foi possível persistir a composição neste navegador.");
-    }
+      try {
+        localStorage.setItem(COMPOSITION_STORAGE_KEY, serializeCompositionSnapshot(snapshot));
+      } catch {
+        setError("Não foi possível persistir a composição neste navegador.");
+      }
+    }, 350);
+
+    return () => window.clearTimeout(timer);
   }, [
     generationIdentity,
     compositionTimeline,
@@ -1965,7 +2202,7 @@ export default function BeatStudio() {
             </button>
 
             {/* EXPORT BUTTONS */}
-            <div className="export-hub relative flex flex-col gap-2" style={{ position: "relative" }}>
+            <div ref={exportMenuRef} className="export-hub relative flex flex-col gap-2" style={{ position: "relative" }}>
               <button
                 className="btn-export-midi flex justify-between"
                 style={{ padding: "8px 12px" }}
@@ -2038,11 +2275,143 @@ export default function BeatStudio() {
               </button>
             </label>
 
+            {arrangementBlocks.length > 0 && (
+              <div className="arrangement-inline-bar" aria-label="Estrutura do Arranjo">
+                <span className="arrangement-inline-label">Arranjo</span>
+                <div className="arrangement-inline-pills">
+                  {arrangementBlocks.map((block, idx) => {
+                    const isActive = currentBlockIndex === idx;
+                    return (
+                      <button
+                        key={block.id || idx}
+                        type="button"
+                        className={`arr-pill ${isActive ? "active" : ""}`}
+                        onClick={() => {
+                          if (playbackMode !== null) {
+                            audioEngineRef.current.flushTransientAudio();
+                            stopPlayback();
+                          }
+                          setIsAutoArrangement(false);
+                          selectArrangementBlock(idx);
+                        }}
+                      >
+                        {block.type}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={`arr-auto-pill ${isAutoArrangement ? "active" : ""}`}
+                    onClick={() => {
+                      const next = !isAutoArrangement;
+                      if (playbackMode !== null) {
+                        audioEngineRef.current.flushTransientAudio();
+                        stopPlayback();
+                      }
+                      setIsAutoArrangement(next);
+                    }}
+                    title="Alternar modo de arranjo completo automático (Intro → Verse → Drop)"
+                  >
+                    Auto
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
+          {/* Studio Master Console Strip (Live Sound Engine + Reverb/Delay + Hi-Hat FX + Stereo VU) */}
+          <div className="master-console-strip">
+            <div className="master-console-title">
+              <SlidersHorizontal size={14} className="master-console-icon" />
+              <span>Master FX</span>
+            </div>
+
+            <label className="console-select-field">
+              <span className="console-field-label">Master EQ</span>
+              <select
+                className="console-select"
+                value={masterProfile}
+                onChange={(e) => handleMasterProfileChange(e.target.value as MasterProfileId)}
+                aria-label="Perfil de Masterização EQ"
+              >
+                {(Object.entries(MASTER_PROFILES) as [MasterProfileId, typeof MASTER_PROFILES["studio-punch"]][]).map(
+                  ([id, cfg]) => (
+                    <option key={id} value={id}>
+                      {cfg.label}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+
+            <label className="console-select-field">
+              <span className="console-field-label">
+                <Sparkles size={11} /> Hi-Hat FX
+              </span>
+              <select
+                className="console-select"
+                value={hatFxMode}
+                onChange={(e) => setHatFxMode(e.target.value as HatFxMode)}
+                aria-label="Modo de Efeito Hi-Hat"
+              >
+                {(Object.entries(HAT_FX_CONFIGS) as [HatFxMode, typeof HAT_FX_CONFIGS["trap-rolls"]][]).map(
+                  ([id, cfg]) => (
+                    <option key={id} value={id}>
+                      {cfg.label}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+
+            <label className="console-slider-field">
+              <span className="console-slider-head">
+                <span>Reverb</span>
+                <span className="console-slider-val">{Math.round((reverbAmount / 0.85) * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="0.85"
+                step="0.01"
+                value={reverbAmount}
+                onChange={(e) => setReverbAmount(Number(e.target.value))}
+                aria-label="Nível de Reverb de Estúdio"
+              />
+            </label>
+
+            <label className="console-slider-field">
+              <span className="console-slider-head">
+                <span>Delay</span>
+                <span className="console-slider-val">{Math.round((delayAmount / 0.75) * 100)}%</span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="0.75"
+                step="0.01"
+                value={delayAmount}
+                onChange={(e) => setDelayAmount(Number(e.target.value))}
+                aria-label="Nível de Delay Estéreo"
+              />
+            </label>
+
+            <div className="vu-meter-wrap" aria-hidden="true">
+              <div className="vu-row">
+                <span className="vu-ch">L</span>
+                <div className="vu-bar-track">
+                  <div ref={vuLeftRef} className="vu-bar-fill" />
+                </div>
+              </div>
+              <div className="vu-row">
+                <span className="vu-ch">R</span>
+                <div className="vu-bar-track">
+                  <div ref={vuRightRef} className="vu-bar-fill" />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-
-        {/* Arrangement tabs were moved to the top export-hub */}
       </section>
 
       {/* ==========================================
@@ -2635,10 +3004,7 @@ export default function BeatStudio() {
                       preferredSynths: melodyLayers.map((l) => l.synthType),
                     };
                     const updated = { ...userPresets, [id]: newConfig };
-                    setUserPresets(updated);
-                    if (typeof window !== "undefined") {
-                      localStorage.setItem("autotunel_user_presets", JSON.stringify(updated));
-                    }
+                    saveUserPresets(updated);
                     setPresetCategory("Meus Presets");
                   }}
                 >
@@ -2692,10 +3058,7 @@ export default function BeatStudio() {
                           if (confirm(`Excluir o preset "${info.label}"?`)) {
                             const copy = { ...userPresets };
                             delete copy[id];
-                            setUserPresets(copy);
-                            if (typeof window !== "undefined") {
-                              localStorage.setItem("autotunel_user_presets", JSON.stringify(copy));
-                            }
+                            saveUserPresets(copy);
                           }
                         }}
                       >

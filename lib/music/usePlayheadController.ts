@@ -13,19 +13,20 @@ export function usePlayheadController({
   onSectionChange,
 }: PlayheadControllerOptions) {
   const containerRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const stepElementsRef = useRef<Map<string, HTMLElement[]>>(new Map());
   const playheadOverlayRefs = useRef<Map<string, HTMLElement>>(new Map());
   const stridesRef = useRef<Map<string, number>>(new Map());
   const rafIdRef = useRef<number | null>(null);
   const resizeObserverRef = useRef<ResizeObserver | null>(null);
 
-  // Register a sequencer grid container
   const registerContainer = useCallback((id: string, el: HTMLElement | null) => {
     if (el) {
       containerRefs.current.set(id, el);
+      // Cache step column elements once to eliminate per-step querySelectorAll reflow overhead
+      stepElementsRef.current.set(id, Array.from(el.querySelectorAll<HTMLElement>(".step-col")));
       if (resizeObserverRef.current) {
         resizeObserverRef.current.observe(el);
       }
-      // Measure initial stride
       const width = el.clientWidth;
       if (width > 0) {
         stridesRef.current.set(id, width / 16);
@@ -36,11 +37,11 @@ export function usePlayheadController({
         resizeObserverRef.current.unobserve(existing);
       }
       containerRefs.current.delete(id);
+      stepElementsRef.current.delete(id);
       stridesRef.current.delete(id);
     }
   }, []);
 
-  // Register the playhead indicator element
   const registerPlayhead = useCallback((id: string, el: HTMLElement | null) => {
     if (el) {
       playheadOverlayRefs.current.set(id, el);
@@ -49,7 +50,6 @@ export function usePlayheadController({
     }
   }, []);
 
-  // ResizeObserver for zero-cost layout tracking
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
 
@@ -76,22 +76,20 @@ export function usePlayheadController({
     };
   }, []);
 
-  // 60FPS RAF Playhead Loop reading AudioContext.currentTime
   useEffect(() => {
     if (!isPlaying) {
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
-      // Reset playheads to hidden / zero position
       playheadOverlayRefs.current.forEach((el) => {
         el.style.opacity = "0";
         el.style.transform = "translate3d(0, 0, 0)";
       });
-      containerRefs.current.forEach((container) => {
-        container.querySelectorAll(".step-col.is-playing").forEach((node) => {
-          node.classList.remove("is-playing");
-        });
+      stepElementsRef.current.forEach((steps) => {
+        for (let i = 0; i < steps.length; i++) {
+          steps[i].classList.remove("is-playing");
+        }
       });
       return;
     }
@@ -121,27 +119,26 @@ export function usePlayheadController({
           onSectionChange?.(playhead.sectionIndex);
         }
 
-        // 1. Update Continuous Overlay Playhead via transform: translate3d
+        // 1. Update Continuous Overlay Playhead via transform: translate3d (zero layout read in hot loop)
         playheadOverlayRefs.current.forEach((el, id) => {
-          const stride = stridesRef.current.get(id) || (el.parentElement?.clientWidth ? el.parentElement.clientWidth / 16 : 0);
+          const stride = stridesRef.current.get(id) ?? 0;
           if (stride > 0) {
             el.style.opacity = "1";
             el.style.transform = `translate3d(${continuousPosition * stride}px, 0, 0)`;
           }
         });
 
-        // 2. Update discrete step highlighting on step change without React re-renders
+        // 2. O(1) discrete step highlight toggle using cached step nodes
         if (discreteStep !== lastDiscreteStep) {
+          const prevStep = lastDiscreteStep;
           lastDiscreteStep = discreteStep;
-          containerRefs.current.forEach((container) => {
-            const children = container.querySelectorAll(".step-col");
-            children.forEach((child, idx) => {
-              if (idx === discreteStep) {
-                child.classList.add("is-playing");
-              } else {
-                child.classList.remove("is-playing");
-              }
-            });
+          stepElementsRef.current.forEach((steps) => {
+            if (prevStep >= 0 && prevStep < steps.length) {
+              steps[prevStep].classList.remove("is-playing");
+            }
+            if (discreteStep >= 0 && discreteStep < steps.length) {
+              steps[discreteStep].classList.add("is-playing");
+            }
           });
         }
       }

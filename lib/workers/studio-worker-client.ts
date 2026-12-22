@@ -83,6 +83,12 @@ export class StudioWorkerClient {
       this.studioWorker.onmessage = this.handleWorkerMessage.bind(this);
       this.studioWorker.onerror = (err) => {
         console.error("[StudioWorker Error]", err);
+        if (this.studioWorker) {
+          this.rejectPendingForWorker(
+            this.studioWorker,
+            err.message || "Falha interna no motor de geração.",
+          );
+        }
       };
     } catch (e) {
       console.warn("Studio worker could not be initialized:", e);
@@ -96,9 +102,32 @@ export class StudioWorkerClient {
       this.exportWorker.onmessage = this.handleWorkerMessage.bind(this);
       this.exportWorker.onerror = (err) => {
         console.error("[ExportWorker Error]", err);
+        if (this.exportWorker) {
+          this.rejectPendingForWorker(
+            this.exportWorker,
+            err.message || "Falha interna no motor de exportação.",
+          );
+        }
       };
     } catch (e) {
       console.warn("Export worker could not be initialized:", e);
+    }
+  }
+
+  private rejectPendingForWorker(worker: Worker, message: string) {
+    for (const [requestId, pending] of this.pendingRequests.entries()) {
+      if (pending.worker !== worker) continue;
+      clearTimeout(pending.timer as NodeJS.Timeout);
+      this.pendingRequests.delete(requestId);
+      if (
+        pending.operationKey &&
+        this.latestRequestByOperation.get(pending.operationKey) === requestId
+      ) {
+        this.latestRequestByOperation.delete(pending.operationKey);
+      }
+      pending.reject(
+        new StudioWorkerRequestError(message, requestId, undefined, "WORKER_ERROR"),
+      );
     }
   }
 

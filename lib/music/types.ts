@@ -41,6 +41,8 @@ export type BassDrive = "clean" | "warm" | "overdrive";
 
 export type DrumPatternMode = "standard" | "half-time" | "double-time" | "triplet-rolls";
 export type DrumKitMode = "trap-808" | "drill-punch" | "funk-tamborzao" | "boom-bap" | "amapiano-log";
+export type MasterProfileId = "studio-punch" | "club-bass" | "lofi-tape" | "airy-hifi";
+export type HatFxMode = "trap-rolls" | "stereo-shimmer" | "dark-filtered" | "classic";
 
 export interface GenerateOptions {
   style: StyleId;

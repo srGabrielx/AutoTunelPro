@@ -89,7 +89,7 @@ export const ChristmasGarland = memo(function ChristmasGarland({
           style={{
             backgroundColor: color,
             boxShadow: `0 0 8px ${color}`,
-            animationDelay: `${(idx % 4) * 0.55}s`,
+            animationDelay: `${((idx % 4) * 0.55).toFixed(2)}s`,
           }}
         />
       ))}
