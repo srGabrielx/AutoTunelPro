@@ -10,11 +10,10 @@
     "start": "next start",
     "test": "node scripts/run-tests.mjs",
     "validate:artifact": "bash scripts/validate-artifact.sh",
-    "lint": "eslint app components lib --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate",
-    "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "lint": "eslint app components lib --ignore-pattern dist --ignore-pattern .next"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "lucide-react": "^1.95.0",
@@ -24,15 +23,13 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.2.1",
-    "@tauri-apps/cli": "^2.11.4",
     "@types/node": "22.19.19",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "eslint": "9.39.4",
     "eslint-config-next": "16.2.6",
     "tailwindcss": "4.2.1",
-    "typescript": "5.9.3",
-    "wrangler": "4.92.0"
+    "typescript": "5.9.3"
   },
   "displayName": "BeatForge Studio"
 }
