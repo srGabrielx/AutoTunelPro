@@ -209,63 +209,86 @@ export function generateDrums(options: GenerateOptions): DrumResult {
         });
     }
 
-    // 3. Hi-Hats with Expressive Groove Dynamics, Pitch Drops & Filter-Sweep Rolls
-    const rollChanceThreshold = 1.0 - (effectiveRolls / 100) * 0.58;
+    // 3. Hi-Hats — Clean 8th-note groove foundation + selective pocket 16ths & strictly capped non-adjacent rolls
+    const maxRollsPerBar =
+      effectiveRolls <= 15 ? 0 : effectiveRolls >= 70 ? 2 : 1;
+    const maxOpenHatsPerBar = comp >= 3 ? 2 : 1;
+    const maxGhostSixteenthsPerBar = comp >= 4 ? 2 : comp >= 3 ? 1 : 0;
+    const rollChanceThreshold = 1.0 - (effectiveRolls / 100) * 0.56;
+
+    let rollsInBar = 0;
+    let lastRollStep = -10;
+    let openHatsInBar = 0;
+    let lastOpenHatStep = -10;
+    let ghostSixteenthsInBar = 0;
 
     for (let s = barStart; s < barStart + plan.timeline.stepsPerBar; s++) {
       const localStep = s - barStart;
       const isStrongBeat = localStep % 4 === 0;
-      const isOffbeat = localStep % 2 === 1;
-      const isPreSnare = localStep % 4 === 3; // Steps 3, 7, 11, 15 lead into snare/downbeat
+      const isEighth = localStep % 2 === 0; // Steps 0, 2, 4, 6, 8, 10, 12, 14 (classic tight trap/hip-hop backbone)
+      const isPreSnare = localStep === 3 || localStep === 11;
       const isTurnaround = localStep === 7 || localStep === 14 || localStep === 15;
+      const isRollAnchorSlot = isPreSnare || isTurnaround || localStep === 5 || localStep === 13;
 
       const energy = plan.energyCurve[s] ?? 0.5;
 
-      // Determine base hat type (tasteful open-hat accents on syncopated pocket steps)
-      const isOpenHatAcc =
-        isOffbeat &&
-        !isPreSnare &&
-        deterministicRng(seed, "openhat-acc", s) > 0.72;
-      let hatType: DrumHit["drum"] = isOpenHatAcc ? "open-hat" : "hat";
+      // Leave 1 sixteenth breathing space immediately after an open-hat so it rings cleanly
+      if (s === lastOpenHatStep + 1) {
+        continue;
+      }
 
-      if (localStep % 8 === 6 && deterministicRng(seed, "accent-openhat", s) > 0.48) {
+      // Tasteful open-hat accents on syncopated pocket steps (6, 10, 14) — max 2 per bar, never crowding rolls
+      let hatType: DrumHit["drum"] = "hat";
+      const isOpenHatSlot = localStep === 6 || localStep === 14 || (localStep === 10 && comp >= 4);
+      if (
+        isOpenHatSlot &&
+        openHatsInBar < maxOpenHatsPerBar &&
+        s - lastOpenHatStep >= 4 &&
+        s - lastRollStep >= 2 &&
+        deterministicRng(seed, "accent-openhat", s) > (localStep === 6 ? 0.42 : 0.62)
+      ) {
         hatType = "open-hat";
+        openHatsInBar++;
+        lastOpenHatStep = s;
       }
 
       // Natural drummer/trap producer velocity pocket:
       // Downbeats anchor, 8ths push, 16ths ghost softly so rolls & open-hats pop
       let stepVel =
         localStep % 8 === 0
-          ? 96
+          ? 94
           : isStrongBeat
-            ? 90
+            ? 88
             : localStep % 4 === 2
-              ? 84
+              ? 82
               : isPreSnare
-                ? 76
-                : 68;
+                ? 74
+                : 64;
 
-      // Should we roll? Higher energy & turnaround steps attract signature trap/drill rolls
-      const turnaroundBonus = isTurnaround ? -0.12 : 0;
-      const dynamicRollChance =
-        (profile?.hatRollThreshold ?? rollChanceThreshold) +
-        (0.8 - energy) * 0.48 +
-        turnaroundBonus;
+      // Selective signature rolls: strictly bounded per bar, non-adjacent (gap >= 3 steps)
       let roll: DrumRoll | undefined = undefined;
-
-      const allowRolls =
+      const canRollHere =
         hatType === "hat" &&
         !isStrongBeat &&
+        isRollAnchorSlot &&
+        rollsInBar < maxRollsPerBar &&
+        s - lastRollStep >= 3 &&
         (profile?.hatRolls ?? true) &&
         (comp >= 3 || (comp >= 2 && isTurnaround));
 
-      if (allowRolls && deterministicRng(seed, "hat-roll", s) > dynamicRollChance) {
+      const turnaroundBonus = isTurnaround ? -0.18 : isPreSnare ? -0.10 : 0.04;
+      const dynamicRollChance =
+        (profile?.hatRollThreshold ?? rollChanceThreshold) +
+        (0.75 - energy) * 0.34 +
+        turnaroundBonus;
+
+      if (canRollHere && deterministicRng(seed, "hat-roll", s) > dynamicRollChance) {
         const favored = profile?.favoredRollCount ?? dna.favoredRollCount;
         const rollPick = deterministicRng(seed, "roll-count", s);
         const rollCount: DrumRoll["count"] =
-          comp >= 4 && isTurnaround && rollPick > 0.72
+          comp >= 5 && localStep === 15 && effectiveRolls >= 85 && rollPick > 0.72
             ? 6
-            : rollPick > 0.36
+            : rollPick > 0.42
               ? favored
               : 2;
 
@@ -274,16 +297,13 @@ export function generateDrums(options: GenerateOptions): DrumResult {
           (isTurnaround ? 0.2 : 0);
         const appliesPitchDrop = deterministicRng(seed, "pitch-drop", s) < pitchProb;
 
-        // Expressive velocity envelope per rhythmic role
-        const velocityCurve: DrumRoll["velocityCurve"] = isPreSnare
+        const velocityCurve: DrumRoll["velocityCurve"] = isPreSnare || isTurnaround
           ? "crescendo"
-          : localStep % 4 === 1
-            ? "decrescendo"
-            : deterministicRng(seed, "roll-vel-curve", s) > 0.45
-              ? "crescendo"
-              : "decrescendo";
+          : deterministicRng(seed, "roll-vel-curve", s) > 0.45
+            ? "crescendo"
+            : "decrescendo";
 
-        // Expressive pitch drop / drill bounce curves
+        // Tight, musical pitch drop / drill bounce curves (stays crisp and natural, never laser-like)
         let pitchCurve: DrumRoll["pitchCurve"] = undefined;
         if (appliesPitchDrop) {
           if (rollCount >= 3) {
@@ -292,39 +312,38 @@ export function generateDrums(options: GenerateOptions): DrumResult {
               deterministicRng(seed, "drill-bounce", s) > 0.55;
             pitchCurve = drillBounce
               ? {
-                  startCents: 220,
-                  endCents: -420,
-                  durationMs: 135,
+                  startCents: 140,
+                  endCents: -280,
+                  durationMs: 120,
                 }
               : {
                   startCents: 0,
-                  endCents: rollCount >= 4 ? -600 : -480,
-                  durationMs: 145,
+                  endCents: rollCount >= 4 ? -340 : -280,
+                  durationMs: 125,
                 };
           } else {
-            // Subtle 1/32 double-tap pitch dip
             pitchCurve = {
               startCents: 0,
-              endCents: -260,
-              durationMs: 95,
+              endCents: -190,
+              durationMs: 85,
             };
           }
         }
 
-        // Dynamic filter sweep on rolls (opens bright on crescendo, dives dark on decrescendo/pitch-drop)
+        // Dynamic filter sweep on rolls
         let filterCurve: DrumRoll["filterCurve"] = undefined;
-        if (deterministicRng(seed, "roll-filter", s) > 0.22) {
+        if (deterministicRng(seed, "roll-filter", s) > 0.25) {
           if (velocityCurve === "crescendo" && !pitchCurve) {
             filterCurve = {
-              startHz: 4200,
-              endHz: 9800,
-              durationMs: 135,
+              startHz: 4800,
+              endHz: 9400,
+              durationMs: 120,
             };
           } else {
             filterCurve = {
-              startHz: 9400,
-              endHz: 4500,
-              durationMs: 145,
+              startHz: 9200,
+              endHz: 5000,
+              durationMs: 125,
             };
           }
         }
@@ -335,11 +354,23 @@ export function generateDrums(options: GenerateOptions): DrumResult {
           filterCurve,
           velocityCurve,
         };
-        stepVel = Math.min(122, stepVel + 14);
+        stepVel = Math.min(116, stepVel + 12);
+        rollsInBar++;
+        lastRollStep = s;
       }
 
-      // Determine if we play a hat here at all
-      const playHat = true;
+      // Play clean 8th-note foundation + selective rolls/open-hats + subtle ghost 16ths (never 16-step machine-gun spam)
+      let playHat = isEighth || hatType === "open-hat" || Boolean(roll);
+      if (
+        !playHat &&
+        ghostSixteenthsInBar < maxGhostSixteenthsPerBar &&
+        s - lastRollStep >= 2 &&
+        deterministicRng(seed, "hat-ghost-16", s) > 0.72
+      ) {
+        playHat = true;
+        stepVel = Math.min(stepVel, 62);
+        ghostSixteenthsInBar++;
+      }
 
       if (playHat) {
         add(s, hatType, stepVel, roll ? { roll } : undefined);

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, memo, useSyncExternalStore } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { SlidersHorizontal, Snowflake, Sparkles, TreePine } from "lucide-react";
 import { ChristmasGarland, ChristmasOverlay } from "./ChristmasOverlay";
 import type {
@@ -280,16 +281,16 @@ function subscribeChristmasMode(onStoreChange: () => void): () => void {
 }
 
 function getChristmasModeSnapshot(): boolean {
-  if (typeof window === "undefined") return true;
+  if (typeof window === "undefined") return false;
   try {
-    return window.localStorage.getItem(CHRISTMAS_STORAGE_KEY) !== "0";
+    return window.localStorage.getItem(CHRISTMAS_STORAGE_KEY) === "1";
   } catch {
-    return true;
+    return false;
   }
 }
 
 function getChristmasModeServerSnapshot(): boolean {
-  return true;
+  return false;
 }
 
 function subscribeUserPresets(onStoreChange: () => void): () => void {
@@ -617,7 +618,7 @@ function SeedInput({ seed, onApply, label = "Seed" }: { seed: number | string; o
           const n = parseInt(val, 10);
           if (!isNaN(n) && n !== seed) onApply(n);
         }}
-        style={{ width: "80px", padding: "2px 4px", fontSize: "11px", background: "rgba(0,0,0,0.3)", color: "#FFD700", border: "1px solid rgba(255, 215, 0, 0.3)", borderRadius: "4px", fontFamily: "monospace", textAlign: "center", outline: "none" }}
+        className="seed-input"
       />
     </span>
   );
@@ -998,28 +999,41 @@ export default function BeatStudio() {
     audioEngineRef.current.setHatFxMode(hatFxMode);
   }, [hatFxMode]);
 
-  // 60FPS Hardware-Accelerated Stereo Master VU Meter (Zero React re-renders)
+  // Adaptive Stereo Master VU Meter (60fps desktop, throttled ~18fps on mobile to keep audio buttery smooth)
   useEffect(() => {
+    const leftEl = vuLeftRef.current;
+    const rightEl = vuRightRef.current;
+
     if (!playbackMode) {
-      if (vuLeftRef.current) vuLeftRef.current.style.transform = "scaleX(0)";
-      if (vuRightRef.current) vuRightRef.current.style.transform = "scaleX(0)";
+      if (leftEl) leftEl.style.transform = "scaleX(0)";
+      if (rightEl) rightEl.style.transform = "scaleX(0)";
       return;
     }
+
+    const isMobileViewport =
+      typeof window !== "undefined" &&
+      (window.innerWidth <= 768 ||
+        (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches));
+    const minFrameIntervalMs = isMobileViewport ? 55 : 0;
 
     let rafId: number | null = null;
     let smoothL = 0;
     let smoothR = 0;
+    let lastDrawTime = 0;
 
-    const tick = () => {
-      const levels = audioEngineRef.current.getMasterLevels();
-      smoothL = levels.left > smoothL ? levels.left : smoothL * 0.86 + levels.left * 0.14;
-      smoothR = levels.right > smoothR ? levels.right : smoothR * 0.86 + levels.right * 0.14;
+    const tick = (now: number) => {
+      if (minFrameIntervalMs === 0 || now - lastDrawTime >= minFrameIntervalMs) {
+        lastDrawTime = now;
+        const levels = audioEngineRef.current.getMasterLevels();
+        smoothL = levels.left > smoothL ? levels.left : smoothL * 0.84 + levels.left * 0.16;
+        smoothR = levels.right > smoothR ? levels.right : smoothR * 0.84 + levels.right * 0.16;
 
-      if (vuLeftRef.current) {
-        vuLeftRef.current.style.transform = `scaleX(${Math.min(1, Math.max(0, smoothL)).toFixed(3)})`;
-      }
-      if (vuRightRef.current) {
-        vuRightRef.current.style.transform = `scaleX(${Math.min(1, Math.max(0, smoothR)).toFixed(3)})`;
+        if (leftEl) {
+          leftEl.style.transform = `scaleX(${Math.min(1, Math.max(0, smoothL)).toFixed(3)})`;
+        }
+        if (rightEl) {
+          rightEl.style.transform = `scaleX(${Math.min(1, Math.max(0, smoothR)).toFixed(3)})`;
+        }
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -1027,8 +1041,8 @@ export default function BeatStudio() {
     rafId = requestAnimationFrame(tick);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
-      if (vuLeftRef.current) vuLeftRef.current.style.transform = "scaleX(0)";
-      if (vuRightRef.current) vuRightRef.current.style.transform = "scaleX(0)";
+      if (leftEl) leftEl.style.transform = "scaleX(0)";
+      if (rightEl) rightEl.style.transform = "scaleX(0)";
     };
   }, [playbackMode]);
 
@@ -2084,7 +2098,7 @@ export default function BeatStudio() {
   const hasAnyData = melodyLayers.some((l) => l.result) || bass !== null || drums !== null;
 
   return (
-    <main className={`shell ${christmasMode ? "christmas-edition" : ""}`}>
+    <main className={`shell ${christmasMode ? "christmas-edition" : ""} ${playbackMode ? "is-playing" : ""}`}>
       <ChristmasOverlay enabled={christmasMode} />
       {/* ==========================================
           1. TOPBAR
@@ -2093,7 +2107,7 @@ export default function BeatStudio() {
         <div className="topbar-brand">
           <img src="/logo.png" alt="AutoTunel" className="brand-logo-img" />
           <span className="brand-text">AutoTunel</span>
-          <span className="version-pill">{christmasMode ? "EDIÇÃO NATAL" : "PRO ENGINE"}</span>
+          <span className="version-pill">{christmasMode ? "EDIÇÃO NATAL" : "STUDIO"}</span>
         </div>
 
         <div className="topbar-right-group">
@@ -2104,12 +2118,18 @@ export default function BeatStudio() {
             aria-pressed={christmasMode}
             title={christmasMode ? "Desativar Versão Natal" : "Ativar Versão Natal"}
           >
-            <Snowflake size={14} />
-            <span>Natal: {christmasMode ? "ON" : "OFF"}</span>
+            <Snowflake size={13} />
+            <span>Natal</span>
           </button>
 
-          <div className="topbar-status">
-            <span className="status-dot" />
+          <div className="topbar-status" aria-live="polite">
+            {playbackMode && (
+              <span className="status-eq" aria-hidden="true">
+                <span className="status-eq-bar" />
+                <span className="status-eq-bar" />
+                <span className="status-eq-bar" />
+              </span>
+            )}
             <span className="status-text">{key} {SCALES[globalScale]?.label.split(" ")[0]} · {bpm} BPM</span>
           </div>
         </div>
@@ -2121,36 +2141,52 @@ export default function BeatStudio() {
           2. HERO & ARTIST PRESETS HUB
           ========================================== */}
       <section className="hero">
-        <div className="hero-head">
+        <motion.div
+          className="hero-head"
+          initial={{ opacity: 0.94, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+        >
           <div className="kicker">
             {christmasMode
-              ? "AutoTunel Studio · Edição Especial de Natal · Escalas & Presets"
-              : "AutoTunel Studio // Escalas Harmônicas & Artist Presets"}
+              ? "AutoTunel Studio · Edição Especial de Natal"
+              : "AutoTunel Studio · Escalas Harmônicas & Artist Presets"}
           </div>
           <h1>
             {christmasMode ? (
               <>
                 Clima de Natal no estúdio.<br />
-                Dos sinos ao 808 perfeito.
+                <span className="hero-accent">Dos sinos ao 808 perfeito.</span>
               </>
             ) : (
               <>
                 Produção musical fluida.<br />
-                Do acorde ao 808 perfeito.
+                <span className="hero-accent">Do acorde ao 808 perfeito.</span>
               </>
             )}
           </h1>
           <p className="intro">
-            Gere até <b>4 camadas de melodia independentes</b>, afine seu <b>808 Sub-Bass</b> e crie batidas em 6 gêneros.
-            Escolha escalas harmônicas ou use presets com referências de artistas famosos como <b>Akon</b>, <b>Travis Scott</b>, <b>Drake</b> e <b>Metro Boomin</b>.
+            Gere até <b>4 camadas de melodia independentes</b>, afine seu <b>808 Sub-Bass</b> e crie batidas em 6 gêneros com referências de <b>Akon</b>, <b>Travis Scott</b>, <b>Drake</b> e <b>Metro Boomin</b>.
           </p>
-        </div>
+        </motion.div>
 
         {/* Master Control Bar */}
-        <div className="master-bar">
+        <motion.div
+          className={`master-bar ${playbackMode ? "is-playing" : ""}`}
+          initial={{ opacity: 0.95, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.36, delay: 0.04, ease: [0.22, 1, 0.36, 1] }}
+        >
           {/* Main Action Group */}
           <div className="master-action-group">
-            <button className="btn-generate-all" onClick={generateFullBeat} disabled={busy !== null}>
+            <motion.button
+              whileHover={{ y: -1.5 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{ duration: 0.14 }}
+              className="btn-generate-all"
+              onClick={generateFullBeat}
+              disabled={busy !== null}
+            >
               {busy === "all" ? (
                 <span className="flex items-center gap-2">
                   <IconRefresh className="w-4 h-4 animate-spin" /> Gerando 3 Motores...
@@ -2160,7 +2196,7 @@ export default function BeatStudio() {
                   <IconDice className="w-4 h-4" /> Gerar Beat Completo
                 </span>
               )}
-            </button>
+            </motion.button>
 
             {christmasMode && (
               <button
@@ -2174,7 +2210,6 @@ export default function BeatStudio() {
                 <span>Beat de Natal</span>
               </button>
             )}
-
 
             <button
               className={`master-btn ${playbackMode === "all" ? "playing" : ""}`}
@@ -2202,64 +2237,61 @@ export default function BeatStudio() {
             </button>
 
             {/* EXPORT BUTTONS */}
-            <div ref={exportMenuRef} className="export-hub relative flex flex-col gap-2" style={{ position: "relative" }}>
+            <div ref={exportMenuRef} className="export-hub">
               <button
-                className="btn-export-midi flex justify-between"
-                style={{ padding: "8px 12px" }}
+                className="btn-export-midi"
                 onClick={() => setIsExportOpen(!isExportOpen)}
                 title="Opções de Exportação"
               >
                 <span>Exportar</span> <IconChevronDown />
               </button>
-              
-              {isExportOpen && (
-                <div 
-                  className="absolute top-full mt-2 right-0 flex flex-col gap-2 z-50 shadow-lg"
-                  style={{ 
-                    backgroundColor: "#181822", border: "1px solid #3e3e4d", 
-                    borderRadius: "10px", padding: "10px",
-                    minWidth: "180px"
-                  }}
-                >
-                  <button
-                    className="btn-export-midi"
-                    style={{ width: "100%", justifyContent: "flex-start" }}
-                    onClick={() => {
-                      handleExportMidi("zip");
-                      setIsExportOpen(false);
-                    }}
-                    disabled={!hasAnyData}
-                    title="Exportar pacote ZIP com todas as trilhas e peças MIDI separadas individualmente"
+
+              <AnimatePresence>
+                {isExportOpen && (
+                  <motion.div
+                    className="export-dropdown"
+                    initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -6, scale: 0.97 }}
+                    transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                   >
-                    <IconMusic className="w-3.5 h-3.5 text-cyan" /> Exportar MIDI Stems (.zip)
-                  </button>
-                  <button
-                    className="btn-export-midi"
-                    style={{ width: "100%", justifyContent: "flex-start" }}
-                    onClick={() => {
-                      handleExportMidi("multitrack");
-                      setIsExportOpen(false);
-                    }}
-                    disabled={!hasAnyData}
-                    title="Exportar arquivo único .mid com todas as trilhas"
-                  >
-                    <IconMusic className="w-3.5 h-3.5 text-violet-400" /> Exportar MIDI Único (.mid)
-                  </button>
-                  <button
-                    className="btn-export-wav"
-                    style={{ width: "100%", justifyContent: "flex-start" }}
-                    onClick={() => {
-                      handleExportWav();
-                      setIsExportOpen(false);
-                    }}
-                    disabled={exportingWav || !hasAnyData}
-                    title="Renderizar e baixar áudio WAV Master em alta qualidade"
-                  >
-                    <IconDownload className="w-3.5 h-3.5 text-acid" />
-                    {exportingWav ? "Renderizando..." : "Exportar WAV (.wav)"}
-                  </button>
-                </div>
-              )}
+                    <button
+                      className="btn-export-midi"
+                      onClick={() => {
+                        handleExportMidi("zip");
+                        setIsExportOpen(false);
+                      }}
+                      disabled={!hasAnyData}
+                      title="Exportar pacote ZIP com todas as trilhas e peças MIDI separadas individualmente"
+                    >
+                      <IconMusic className="w-3.5 h-3.5 text-cyan" /> Exportar MIDI Stems (.zip)
+                    </button>
+                    <button
+                      className="btn-export-midi"
+                      onClick={() => {
+                        handleExportMidi("multitrack");
+                        setIsExportOpen(false);
+                      }}
+                      disabled={!hasAnyData}
+                      title="Exportar arquivo único .mid com todas as trilhas"
+                    >
+                      <IconMusic className="w-3.5 h-3.5 text-coral" /> Exportar MIDI Único (.mid)
+                    </button>
+                    <button
+                      className="btn-export-wav"
+                      onClick={() => {
+                        handleExportWav();
+                        setIsExportOpen(false);
+                      }}
+                      disabled={exportingWav || !hasAnyData}
+                      title="Renderizar e baixar áudio WAV Master em alta qualidade"
+                    >
+                      <IconDownload className="w-3.5 h-3.5 text-acid" />
+                      {exportingWav ? "Renderizando..." : "Exportar WAV (.wav)"}
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
 
@@ -2268,10 +2300,12 @@ export default function BeatStudio() {
             <label className="param-field">
               <span className="param-label">Preset de Artista (Vibe)</span>
               <button
-                className="param-select artist-select text-left"
+                type="button"
+                className="param-select artist-select"
                 onClick={() => setIsPresetBrowserOpen(true)}
               >
-                {ARTIST_PRESETS[artistPreset]?.label || "Selecione uma Vibe..."}
+                <span className="truncate">{ARTIST_PRESETS[artistPreset]?.label || "Selecione uma Vibe..."}</span>
+                <IconChevronDown size={14} />
               </button>
             </label>
 
@@ -2411,7 +2445,7 @@ export default function BeatStudio() {
               </div>
             </div>
           </div>
-        </div>
+        </motion.div>
       </section>
 
       {/* ==========================================
@@ -2482,7 +2516,7 @@ export default function BeatStudio() {
             </div>
           </header>
 
-          <div className="track-volume-row" style={{ padding: "0 16px 12px 16px" }}>
+          <div className="track-volume-row">
             <IconVolume className="vol-icon" />
             <input
               type="range"
@@ -2583,7 +2617,7 @@ export default function BeatStudio() {
             </div>
           </header>
 
-          <div className="track-volume-row" style={{ padding: "0 16px 12px 16px" }}>
+          <div className="track-volume-row">
             <IconVolume className="vol-icon" />
             <input
               type="range"
@@ -2731,182 +2765,180 @@ export default function BeatStudio() {
             </button>
           )}
 
-          {isTransportOpen && (
-            <div
-              className="transport-drawer-container"
-              style={
-                fabPos
-                  ? {
-                      left: typeof window !== "undefined" && fabPos.x + 320 > window.innerWidth ? "auto" : `${fabPos.x}px`,
-                      right: typeof window !== "undefined" && fabPos.x + 320 > window.innerWidth ? "20px" : "auto",
-                      top: typeof window !== "undefined" && fabPos.y + 500 > window.innerHeight ? "auto" : `${fabPos.y}px`,
-                      bottom: typeof window !== "undefined" && fabPos.y + 500 > window.innerHeight ? "20px" : "auto",
-                      position: "fixed",
-                    }
-                  : undefined
-              }
-            >
-              <div className="transport-drawer">
-                <label className="param-field">
-                  <span className="param-label">BPM Geral</span>
-                  <input
-                    type="text"
-                    className="param-input bpm-input"
-                    value={bpmInput}
-                    onChange={handleBpmChange}
-                    onBlur={handleBpmBlur}
-                    placeholder="140"
-                  />
-                </label>
+          <AnimatePresence>
+            {isTransportOpen && (
+              <motion.div
+                className="transport-drawer-container"
+                initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 12, scale: 0.96 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                style={
+                  fabPos
+                    ? {
+                        left: typeof window !== "undefined" && fabPos.x + 320 > window.innerWidth ? "auto" : `${fabPos.x}px`,
+                        right: typeof window !== "undefined" && fabPos.x + 320 > window.innerWidth ? "20px" : "auto",
+                        top: typeof window !== "undefined" && fabPos.y + 500 > window.innerHeight ? "auto" : `${fabPos.y}px`,
+                        bottom: typeof window !== "undefined" && fabPos.y + 500 > window.innerHeight ? "20px" : "auto",
+                        position: "fixed",
+                      }
+                    : undefined
+                }
+              >
+                <div className="transport-drawer">
+                  <label className="param-field">
+                    <span className="param-label">BPM Geral</span>
+                    <input
+                      type="text"
+                      className="param-input bpm-input"
+                      value={bpmInput}
+                      onChange={handleBpmChange}
+                      onBlur={handleBpmBlur}
+                      placeholder="140"
+                    />
+                  </label>
 
-                <label className="param-field">
-                  <span className="param-label">Tom Geral</span>
-                  <select
-                    className="param-select"
-                    value={key}
-                    onChange={(e) => {
-                      const newKey = e.target.value;
-                      setKey(newKey);
-                      setMelodyLayers((prev) => prev.map((l) => ({ ...l, key: newKey })));
-                    }}
-                  >
-                    {KEYS_LIST.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="param-field">
-                  <span className="param-label">Escala (FL Scale)</span>
-                  <select
-                    className="param-select"
-                    value={globalScale}
-                    onChange={(e) => {
-                      const newScale = e.target.value as ScaleId;
-                      setGlobalScale(newScale);
-                      setMelodyLayers((prev) => prev.map((l) => ({ ...l, scale: newScale })));
-                    }}
-                  >
-                    {Object.entries(SCALES).map(([id, info]) => (
-                      <option key={id} value={id}>
-                        {info.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="param-field">
-                  <span className="param-label">Complexidade</span>
-                  <select
-                    className="param-select"
-                    value={complexity}
-                    onChange={(e) => setComplexity(Number(e.target.value))}
-                  >
-                    {[1, 2, 3, 4, 5].map((v) => (
-                      <option key={v} value={v}>
-                        Nível {v} / 5
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <div className="transport-popup">
-                <button
-                  className="solo-btn active btn-transport-close"
-                  onClick={() => setIsTransportOpen(false)}
-                  title="Ocultar Painel"
-                >
-                  <img src="/logo.png" alt="AutoTunel Logo" className="btn-logo-inline" />
-                  <span>Fechar</span>
-                </button>
-                <div className="transport-divider" />
-                
-                {arrangementBlocks.length > 0 && (
-                  <div className="flex flex-col gap-2 mb-2 w-full px-2">
-                    <span className="text-[10px] text-gray-400 font-bold uppercase tracking-widest text-center">Arranjo</span>
-                    <div className="flex flex-wrap gap-1 justify-center">
-                      {arrangementBlocks.map((block, idx) => (
-                        <button
-                          key={idx}
-                          onClick={() => {
-                            if (playbackMode !== null) {
-                              audioEngineRef.current.flushTransientAudio();
-                              stopPlayback();
-                            }
-                            setIsAutoArrangement(false);
-                            selectArrangementBlock(idx);
-                          }}
-                          className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-all border ${!isAutoArrangement && currentBlockIndex === idx ? 'bg-white text-black border-white shadow-[0_0_10px_rgba(255,255,255,0.4)]' : 'bg-transparent text-gray-300 border-gray-600 hover:bg-[#2a2a35] hover:border-gray-400'}`}
-                        >
-                          {block.type}
-                        </button>
+                  <label className="param-field">
+                    <span className="param-label">Tom Geral</span>
+                    <select
+                      className="param-select"
+                      value={key}
+                      onChange={(e) => {
+                        const newKey = e.target.value;
+                        setKey(newKey);
+                        setMelodyLayers((prev) => prev.map((l) => ({ ...l, key: newKey })));
+                      }}
+                    >
+                      {KEYS_LIST.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
                       ))}
-                      <div className="flex items-center gap-1.5 ml-1 pl-2 border-l border-[#3e3e4d]">
-                        <span className={`text-[10px] font-bold uppercase tracking-wider transition-all ${isAutoArrangement ? 'text-cyan drop-shadow-[0_0_5px_rgba(0,255,255,0.8)]' : 'text-gray-500'}`}>Auto</span>
-                        <button
-                          onClick={() => {
-                            const next = !isAutoArrangement;
-                            if (playbackMode !== null) {
-                              audioEngineRef.current.flushTransientAudio();
-                              stopPlayback();
-                            }
-                            setIsAutoArrangement(next);
-                          }}
-                          className={`relative inline-flex h-[18px] w-8 items-center rounded-full transition-all border ${
-                            isAutoArrangement 
-                              ? "bg-transparent border-[#00ffff] shadow-[0_0_8px_rgba(0,255,255,0.8)]" 
-                              : "bg-[#181822] border-gray-600"
-                          }`}
-                          title="Tocar arranjo completo girando entre os blocos"
-                        >
-                          <span
-                            className={`inline-block h-3 w-3 transform rounded-full transition-all ${
-                              isAutoArrangement ? "translate-x-4 bg-white shadow-[0_0_5px_rgba(255,255,255,0.8)]" : "translate-x-1 bg-gray-500"
-                            }`}
-                          />
-                        </button>
+                    </select>
+                  </label>
+
+                  <label className="param-field">
+                    <span className="param-label">Escala (FL Scale)</span>
+                    <select
+                      className="param-select"
+                      value={globalScale}
+                      onChange={(e) => {
+                        const newScale = e.target.value as ScaleId;
+                        setGlobalScale(newScale);
+                        setMelodyLayers((prev) => prev.map((l) => ({ ...l, scale: newScale })));
+                      }}
+                    >
+                      {Object.entries(SCALES).map(([id, info]) => (
+                        <option key={id} value={id}>
+                          {info.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="param-field">
+                    <span className="param-label">Complexidade</span>
+                    <select
+                      className="param-select"
+                      value={complexity}
+                      onChange={(e) => setComplexity(Number(e.target.value))}
+                    >
+                      {[1, 2, 3, 4, 5].map((v) => (
+                        <option key={v} value={v}>
+                          Nível {v} / 5
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="transport-popup">
+                  <button
+                    className="solo-btn active btn-transport-close"
+                    onClick={() => setIsTransportOpen(false)}
+                    title="Ocultar Painel"
+                  >
+                    <img src="/logo.png" alt="AutoTunel Logo" className="btn-logo-inline" />
+                    <span>Fechar</span>
+                  </button>
+                  <div className="transport-divider" />
+
+                  {arrangementBlocks.length > 0 && (
+                    <div className="transport-arr-wrap">
+                      <span className="transport-arr-label">Arranjo</span>
+                      <div className="transport-arr-pills">
+                        {arrangementBlocks.map((block, idx) => (
+                          <button
+                            key={idx}
+                            onClick={() => {
+                              if (playbackMode !== null) {
+                                audioEngineRef.current.flushTransientAudio();
+                                stopPlayback();
+                              }
+                              setIsAutoArrangement(false);
+                              selectArrangementBlock(idx);
+                            }}
+                            className={`transport-arr-btn ${!isAutoArrangement && currentBlockIndex === idx ? "active" : ""}`}
+                          >
+                            {block.type}
+                          </button>
+                        ))}
+                        <div className="transport-arr-auto">
+                          <span className={`transport-arr-auto-label ${isAutoArrangement ? "active" : ""}`}>Auto</span>
+                          <button
+                            onClick={() => {
+                              const next = !isAutoArrangement;
+                              if (playbackMode !== null) {
+                                audioEngineRef.current.flushTransientAudio();
+                                stopPlayback();
+                              }
+                              setIsAutoArrangement(next);
+                            }}
+                            className={`transport-arr-switch ${isAutoArrangement ? "active" : ""}`}
+                            title="Tocar arranjo completo girando entre os blocos"
+                          >
+                            <span className="transport-arr-thumb" />
+                          </button>
+                        </div>
                       </div>
                     </div>
+                  )}
+
+                  <div className="transport-divider" />
+                  <button
+                    className={`master-btn ${playbackMode === "all" ? "playing" : ""}`}
+                    onClick={() => (playbackMode === "all" ? stopPlayback() : startPlayback("all"))}
+                  >
+                    {playbackMode === "all" ? <IconStop size={18} /> : <IconPlay size={18} />} Tocar Mix
+                  </button>
+                  <div className="transport-divider" />
+                  <div className="transport-solos">
+                    <button
+                      className={`solo-btn ${playbackMode === "melody" ? "active" : ""}`}
+                      onClick={() => (playbackMode === "melody" ? stopPlayback() : startPlayback("melody"))}
+                      disabled={!melodyLayers.some((l) => l.result)}
+                    >
+                      {playbackMode === "melody" ? <IconStop size={14} /> : <IconPlay size={14} />} Melodias
+                    </button>
+                    <button
+                      className={`solo-btn ${playbackMode === "bass" ? "active" : ""}`}
+                      onClick={() => (playbackMode === "bass" ? stopPlayback() : startPlayback("bass"))}
+                      disabled={!bass}
+                    >
+                      {playbackMode === "bass" ? <IconStop size={14} /> : <IconPlay size={14} />} 808
+                    </button>
+                    <button
+                      className={`solo-btn ${playbackMode === "drums" ? "active" : ""}`}
+                      onClick={() => (playbackMode === "drums" ? stopPlayback() : startPlayback("drums"))}
+                      disabled={!drums}
+                    >
+                      {playbackMode === "drums" ? <IconStop size={14} /> : <IconPlay size={14} />} Baterias
+                    </button>
                   </div>
-                )}
-                
-                <div className="transport-divider" />
-            <button
-              className={`master-btn ${playbackMode === "all" ? "playing" : ""}`}
-              onClick={() => (playbackMode === "all" ? stopPlayback() : startPlayback("all"))}
-            >
-              {playbackMode === "all" ? <IconStop size={18} /> : <IconPlay size={18} />} Tocar Mix
-            </button>
-            <div className="transport-divider" />
-            <div className="transport-solos">
-              <button
-                className={`solo-btn ${playbackMode === "melody" ? "active" : ""}`}
-                onClick={() => (playbackMode === "melody" ? stopPlayback() : startPlayback("melody"))}
-                disabled={!melodyLayers.some((l) => l.result)}
-              >
-                {playbackMode === "melody" ? <IconStop size={14} /> : <IconPlay size={14} />} Melodias
-              </button>
-              <button
-                className={`solo-btn ${playbackMode === "bass" ? "active" : ""}`}
-                onClick={() => (playbackMode === "bass" ? stopPlayback() : startPlayback("bass"))}
-                disabled={!bass}
-              >
-                {playbackMode === "bass" ? <IconStop size={14} /> : <IconPlay size={14} />} 808
-              </button>
-              <button
-                className={`solo-btn ${playbackMode === "drums" ? "active" : ""}`}
-                onClick={() => (playbackMode === "drums" ? stopPlayback() : startPlayback("drums"))}
-                disabled={!drums}
-              >
-                {playbackMode === "drums" ? <IconStop size={14} /> : <IconPlay size={14} />} Baterias
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
     </>
   )}
 
@@ -2925,192 +2957,215 @@ export default function BeatStudio() {
         <IconPlus size={24} />
       </button>
 
-      {isAddTrackMenuOpen && (
-        <>
-          <div
-            className="add-track-menu-overlay"
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              setIsAddTrackMenuOpen(false);
-            }}
-          />
-          <div className="add-track-menu">
-            <div className="add-track-menu-header">
-              <span>Adicionar Camada Extra</span>
-              <small>({melodyLayers.length}/{MAX_MELODY_LAYERS})</small>
-            </div>
-            <button
-              className="add-track-menu-item"
-              onClick={() => addExtraLayer("lead")}
-              disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
+      <AnimatePresence>
+        {isAddTrackMenuOpen && (
+          <>
+            <div
+              className="add-track-menu-overlay"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setIsAddTrackMenuOpen(false);
+              }}
+            />
+            <motion.div
+              className="add-track-menu"
+              initial={{ opacity: 0, y: 10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.96 }}
+              transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             >
-              <span className="menu-icon"><IconLead /></span>
-              + Melodia Lead (Principal)
-            </button>
-            <button
-              className="add-track-menu-item"
-              onClick={() => addExtraLayer("pluck")}
-              disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
-            >
-              <span className="menu-icon"><IconPluck /></span>
-              + Camada Pluck / Sinos (Bells)
-            </button>
-            <button
-              className="add-track-menu-item"
-              onClick={() => addExtraLayer("pad")}
-              disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
-            >
-              <span className="menu-icon"><IconPad /></span>
-              + Camada Pad (Acordes & Harmonia)
-            </button>
-            <button
-              className="add-track-menu-item"
-              onClick={() => addExtraLayer("arp")}
-              disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
-            >
-              <span className="menu-icon"><IconArp /></span>
-              + Camada Arp / Contra-Melodia
-            </button>
-          </div>
-        </>
-      )}
+              <div className="add-track-menu-header">
+                <span>Adicionar Camada Extra</span>
+                <small>({melodyLayers.length}/{MAX_MELODY_LAYERS})</small>
+              </div>
+              <button
+                className="add-track-menu-item"
+                onClick={() => addExtraLayer("lead")}
+                disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
+              >
+                <span className="menu-icon"><IconLead /></span>
+                + Melodia Lead (Principal)
+              </button>
+              <button
+                className="add-track-menu-item"
+                onClick={() => addExtraLayer("pluck")}
+                disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
+              >
+                <span className="menu-icon"><IconPluck /></span>
+                + Camada Pluck / Sinos (Bells)
+              </button>
+              <button
+                className="add-track-menu-item"
+                onClick={() => addExtraLayer("pad")}
+                disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
+              >
+                <span className="menu-icon"><IconPad /></span>
+                + Camada Pad (Acordes & Harmonia)
+              </button>
+              <button
+                className="add-track-menu-item"
+                onClick={() => addExtraLayer("arp")}
+                disabled={melodyLayers.length >= MAX_MELODY_LAYERS}
+              >
+                <span className="menu-icon"><IconArp /></span>
+                + Camada Arp / Contra-Melodia
+              </button>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
       {/* ==========================================
           PRESET BROWSER MODAL (PAGINATED)
           ========================================== */}
-      {isPresetBrowserOpen && (
-        <div className="preset-modal-overlay" onClick={() => setIsPresetBrowserOpen(false)}>
-          <div className="preset-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="preset-modal-header">
-              <h2>Biblioteca de Vibes (Presets)</h2>
-              <div className="preset-modal-header-actions">
-                <button
-                  className="save-preset-btn"
-                  onClick={() => {
-                    const name = prompt("Nome do seu Preset:", `Meu Preset ${Object.keys(userPresets).length + 1}`);
-                    if (!name || !name.trim()) return;
-                    const id = `user-${Date.now()}`;
-                    const newConfig: ArtistPresetConfig = {
-                      label: name.trim(),
-                      artist: "Produtor",
-                      songRef: `${key} ${globalScale} · ${bpm} BPM`,
-                      key,
-                      scale: globalScale,
-                      bpm,
-                      style: bassStyle,
-                      complexity,
-                      description: `Preset personalizado criado por você (${melodyLayers.length} camadas).`,
-                      preferredSynths: melodyLayers.map((l) => l.synthType),
-                    };
-                    const updated = { ...userPresets, [id]: newConfig };
-                    saveUserPresets(updated);
-                    setPresetCategory("Meus Presets");
-                  }}
-                >
-                  <span>+</span> Salvar
-                </button>
-                <button className="close-btn" onClick={() => setIsPresetBrowserOpen(false)}>
-                  Fechar
-                </button>
+      <AnimatePresence>
+        {isPresetBrowserOpen && (
+          <motion.div
+            className="preset-modal-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => setIsPresetBrowserOpen(false)}
+          >
+            <motion.div
+              className="preset-modal"
+              initial={{ opacity: 0, scale: 0.96, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="preset-modal-header">
+                <h2>Biblioteca de Vibes (Presets)</h2>
+                <div className="preset-modal-header-actions">
+                  <button
+                    className="save-preset-btn"
+                    onClick={() => {
+                      const name = prompt("Nome do seu Preset:", `Meu Preset ${Object.keys(userPresets).length + 1}`);
+                      if (!name || !name.trim()) return;
+                      const id = `user-${Date.now()}`;
+                      const newConfig: ArtistPresetConfig = {
+                        label: name.trim(),
+                        artist: "Produtor",
+                        songRef: `${key} ${globalScale} · ${bpm} BPM`,
+                        key,
+                        scale: globalScale,
+                        bpm,
+                        style: bassStyle,
+                        complexity,
+                        description: `Preset personalizado criado por você (${melodyLayers.length} camadas).`,
+                        preferredSynths: melodyLayers.map((l) => l.synthType),
+                      };
+                      const updated = { ...userPresets, [id]: newConfig };
+                      saveUserPresets(updated);
+                      setPresetCategory("Meus Presets");
+                    }}
+                  >
+                    <span>+</span> Salvar
+                  </button>
+                  <button className="close-btn" onClick={() => setIsPresetBrowserOpen(false)}>
+                    Fechar
+                  </button>
+                </div>
               </div>
-            </div>
-            
-            <div className="preset-tabs">
-              {["Natal", "Trap", "Drill", "Funk", "R&B / Pop", "Hip Hop / Boom Bap", "Reggae", "Dubstep", "Meus Presets"].map((tab) => (
-                <button 
-                  key={tab} 
-                  className={`preset-tab ${presetCategory === tab ? "active" : ""}`}
-                  onClick={() => setPresetCategory(tab)}
-                >
-                  {tab} {tab === "Meus Presets" && Object.keys(userPresets).length > 0 && `(${Object.keys(userPresets).length})`}
-                </button>
-              ))}
-            </div>
 
-            <div className="preset-grid">
-              {presetCategory === "Meus Presets" ? (
-                Object.keys(userPresets).length === 0 ? (
-                  <div style={{ gridColumn: "1 / -1", textAlign: "center", padding: "40px 20px", color: "#888" }}>
-                    Nenhum preset salvo ainda. Clique no botão <b>+ Salvar</b> acima para salvar a vibe e timbres que você acabou de criar!
-                  </div>
-                ) : (
-                  Object.entries(userPresets).map(([id, info]) => (
-                    <div
-                      key={id}
-                      className={`preset-card ${artistPreset === id ? "active" : ""}`}
-                      style={{ position: "relative" }}
-                      onClick={() => {
-                        applyArtistPreset(id, info);
-                        setIsPresetBrowserOpen(false);
-                      }}
-                    >
-                      <div className="preset-card-title">{info.label}</div>
-                      <div className="preset-card-tags">
-                        <span className="tag scale">{SCALES[info.scale]?.label || info.scale}</span>
-                        <span className="tag bpm">{info.bpm} BPM</span>
-                      </div>
-                      <div className="preset-card-desc">{info.description}</div>
-                      <button
-                        className="delete-user-preset-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (confirm(`Excluir o preset "${info.label}"?`)) {
-                            const copy = { ...userPresets };
-                            delete copy[id];
-                            saveUserPresets(copy);
-                          }
+              <div className="preset-tabs">
+                {["Trap", "Drill", "Funk", "R&B / Pop", "Hip Hop / Boom Bap", "Reggae", "Dubstep", "Natal", "Meus Presets"].map((tab) => (
+                  <button
+                    key={tab}
+                    className={`preset-tab ${presetCategory === tab ? "active" : ""}`}
+                    onClick={() => setPresetCategory(tab)}
+                  >
+                    {tab} {tab === "Meus Presets" && Object.keys(userPresets).length > 0 && `(${Object.keys(userPresets).length})`}
+                  </button>
+                ))}
+              </div>
+
+              <div className="preset-grid">
+                {presetCategory === "Meus Presets" ? (
+                  Object.keys(userPresets).length === 0 ? (
+                    <div className="preset-empty-state">
+                      Nenhum preset salvo ainda. Clique no botão <b>+ Salvar</b> acima para salvar a vibe e timbres que você acabou de criar.
+                    </div>
+                  ) : (
+                    Object.entries(userPresets).map(([id, info]) => (
+                      <div
+                        key={id}
+                        className={`preset-card ${artistPreset === id ? "active" : ""}`}
+                        onClick={() => {
+                          applyArtistPreset(id, info);
+                          setIsPresetBrowserOpen(false);
                         }}
                       >
-                        🗑️ Excluir
-                      </button>
-                    </div>
-                  ))
-                )
-              ) : (
-                Object.entries(ARTIST_PRESETS)
-                  .filter(([id, info]) => {
-                    if (id === "custom") return false;
-                    if (presetCategory === "Natal") return id.includes("natal");
-                    if (id.includes("natal")) return false;
-                    if (presetCategory === "Trap") return info.style.includes("trap") && !info.style.includes("uk");
-                    if (presetCategory === "Drill") return info.style.includes("uk") || info.label.toLowerCase().includes("drill");
-                    if (presetCategory === "Funk") return info.style.includes("funk");
-                    if (presetCategory === "R&B / Pop") return info.style.includes("rnb") || info.style.includes("pop") || info.style.includes("amapiano");
-                    if (presetCategory === "Hip Hop / Boom Bap") return info.style.includes("hip") || info.style.includes("boom");
-                    if (presetCategory === "Reggae") return info.style.includes("reggae");
-                    if (presetCategory === "Dubstep") return info.style.includes("dubstep");
-                    return true;
-                  })
-                  .map(([id, info]) => (
-                    <button
-                      key={id}
-                      className={`preset-card ${artistPreset === id ? "active" : ""}`}
-                      onClick={() => {
-                        applyArtistPreset(id as ArtistPresetId);
-                        setIsPresetBrowserOpen(false);
-                      }}
-                    >
-                      <div className="preset-card-title">{info.label.replace(/^\d+\.\s*/, '')}</div>
-                      <div className="preset-card-tags">
-                        <span className="tag scale">{SCALES[info.scale]?.label || info.scale}</span>
-                        <span className="tag bpm">{info.bpm} BPM</span>
+                        <div className="preset-card-title">{info.label}</div>
+                        <div className="preset-card-tags">
+                          <span className="tag scale">{SCALES[info.scale]?.label || info.scale}</span>
+                          <span className="tag bpm">· {info.bpm} BPM</span>
+                        </div>
+                        <div className="preset-card-desc">{info.description}</div>
+                        <button
+                          className="delete-user-preset-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (confirm(`Excluir o preset "${info.label}"?`)) {
+                              const copy = { ...userPresets };
+                              delete copy[id];
+                              saveUserPresets(copy);
+                            }
+                          }}
+                        >
+                          Excluir
+                        </button>
                       </div>
-                      <div className="preset-card-desc">{info.description}</div>
-                    </button>
-                  ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+                    ))
+                  )
+                ) : (
+                  Object.entries(ARTIST_PRESETS)
+                    .filter(([id, info]) => {
+                      if (id === "custom") return false;
+                      if (presetCategory === "Natal") return id.includes("natal");
+                      if (id.includes("natal")) return false;
+                      if (presetCategory === "Trap") return info.style.includes("trap") && !info.style.includes("uk");
+                      if (presetCategory === "Drill") return info.style.includes("uk") || info.label.toLowerCase().includes("drill");
+                      if (presetCategory === "Funk") return info.style.includes("funk");
+                      if (presetCategory === "R&B / Pop") return info.style.includes("rnb") || info.style.includes("pop") || info.style.includes("amapiano");
+                      if (presetCategory === "Hip Hop / Boom Bap") return info.style.includes("hip") || info.style.includes("boom");
+                      if (presetCategory === "Reggae") return info.style.includes("reggae");
+                      if (presetCategory === "Dubstep") return info.style.includes("dubstep");
+                      return true;
+                    })
+                    .map(([id, info]) => (
+                      <button
+                        key={id}
+                        className={`preset-card ${artistPreset === id ? "active" : ""}`}
+                        onClick={() => {
+                          applyArtistPreset(id as ArtistPresetId);
+                          setIsPresetBrowserOpen(false);
+                        }}
+                      >
+                        <div className="preset-card-title">{info.label.replace(/^\d+\.\s*/, "")}</div>
+                        <div className="preset-card-tags">
+                          <span className="tag scale">{SCALES[info.scale]?.label || info.scale}</span>
+                          <span className="tag bpm">· {info.bpm} BPM</span>
+                        </div>
+                        <div className="preset-card-desc">{info.description}</div>
+                      </button>
+                    ))
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <footer className="footer-note">
         {error ? (
-          <span className="error-text">⚠️ {error}</span>
+          <span className="error-text">{error}</span>
         ) : (
           <span>
-            ⚡ AutoTunel Studio // Multi-Layer · Escalas Harmônicas · Afinador 808 · Exportação MIDI & WAV nativa no navegador.
+            AutoTunel Studio · Multi-Layer · Escalas Harmônicas · Afinador 808 · Exportação MIDI & WAV nativa no navegador
           </span>
         )}
       </footer>

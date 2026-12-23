@@ -143,39 +143,39 @@ export interface HatFxConfig {
 export const HAT_FX_CONFIGS: Record<HatFxMode, HatFxConfig> = {
   "trap-rolls": {
     label: "Trap Rolls + Pitch",
-    stereoSpread: 0.48,
+    stereoSpread: 0.34,
     cutoffMultiplier: 1.0,
-    resonanceQ: 1.45,
-    pitchDropScale: 1.25,
-    airBoost: 1.15,
-    rollTightness: 0.82,
+    resonanceQ: 1.15,
+    pitchDropScale: 1.0,
+    airBoost: 1.08,
+    rollTightness: 0.85,
   },
   "stereo-shimmer": {
     label: "Stereo Shimmer 3D",
-    stereoSpread: 0.72,
-    cutoffMultiplier: 1.12,
-    resonanceQ: 1.9,
-    pitchDropScale: 1.05,
-    airBoost: 1.45,
+    stereoSpread: 0.56,
+    cutoffMultiplier: 1.08,
+    resonanceQ: 1.35,
+    pitchDropScale: 0.95,
+    airBoost: 1.32,
     rollTightness: 0.88,
   },
   "dark-filtered": {
     label: "Dark Filtered",
-    stereoSpread: 0.34,
-    cutoffMultiplier: 0.74,
-    resonanceQ: 1.2,
-    pitchDropScale: 1.35,
-    airBoost: 0.72,
-    rollTightness: 0.78,
+    stereoSpread: 0.24,
+    cutoffMultiplier: 0.76,
+    resonanceQ: 1.05,
+    pitchDropScale: 1.1,
+    airBoost: 0.76,
+    rollTightness: 0.82,
   },
   classic: {
     label: "Classic Tight",
-    stereoSpread: 0.14,
+    stereoSpread: 0.12,
     cutoffMultiplier: 0.96,
-    resonanceQ: 1.0,
-    pitchDropScale: 0.8,
-    airBoost: 0.92,
-    rollTightness: 0.9,
+    resonanceQ: 0.95,
+    pitchDropScale: 0.75,
+    airBoost: 0.94,
+    rollTightness: 0.92,
   },
 };
 
@@ -204,8 +204,8 @@ export const MASTER_PROFILES: Record<MasterProfileId, MasterProfileConfig> = {
     airShelfFreq: 8600,
     airShelfDb: 1.8,
     softClipDrive: 1.0,
-    reverbSend: 0.24,
-    delaySend: 0.22,
+    reverbSend: 0.22,
+    delaySend: 0.18,
   },
   "club-bass": {
     label: "Club Bass",
@@ -217,8 +217,8 @@ export const MASTER_PROFILES: Record<MasterProfileId, MasterProfileConfig> = {
     airShelfFreq: 9200,
     airShelfDb: 1.2,
     softClipDrive: 1.16,
-    reverbSend: 0.18,
-    delaySend: 0.18,
+    reverbSend: 0.16,
+    delaySend: 0.15,
   },
   "lofi-tape": {
     label: "Lo-Fi Tape",
@@ -230,8 +230,8 @@ export const MASTER_PROFILES: Record<MasterProfileId, MasterProfileConfig> = {
     airShelfFreq: 5400,
     airShelfDb: -3.2,
     softClipDrive: 1.24,
-    reverbSend: 0.34,
-    delaySend: 0.28,
+    reverbSend: 0.30,
+    delaySend: 0.24,
   },
   "airy-hifi": {
     label: "Airy Hi-Fi",
@@ -243,8 +243,8 @@ export const MASTER_PROFILES: Record<MasterProfileId, MasterProfileConfig> = {
     airShelfFreq: 9600,
     airShelfDb: 2.8,
     softClipDrive: 0.92,
-    reverbSend: 0.32,
-    delaySend: 0.26,
+    reverbSend: 0.28,
+    delaySend: 0.22,
   },
 };
 
@@ -261,8 +261,8 @@ export interface MelodySynthVoiceConfig {
   osc3Type?: OscillatorType;
   subOctaveGain: number;      // Adds warm body one octave down (0..0.4)
   shimmerOctaveGain: number;  // Adds crystalline sparkle one octave up (0..0.35)
-  fmRatio: number;            // >0 enables FM bell/kalimba overtone modulation
-  fmIndex: number;            // Peak FM modulation index (decays smoothly)
+  fmRatio: number;            // >0 enables FM bell/kalimba overtone modulation (sine carrier only)
+  fmIndex: number;            // Peak FM modulation index (decays smoothly, strictly <= 1.1 to avoid aliasing)
   fmDecaySec: number;         // Fast harmonic transient decay for bells/plucks
   attackSec: number;
   decaySec: number;
@@ -284,116 +284,116 @@ export function getMelodySynthConfig(
 
   switch (synthType) {
     case "lead": {
-      const voiceCount = 3;
-      return {
-        voiceCount,
-        detuneCents: isDarkTrap ? 11 : 8,
-        gainCompensation: 1 / Math.sqrt(voiceCount),
-        filterStartCutoff: isVintage ? 2800 : 4100,
-        filterEndCutoff: isDarkTrap ? 620 : 760,
-        filterQ: 2.2,
-        decayExp: 4.2,
-        osc1Type: "sawtooth",
-        osc2Type: "sawtooth",
-        osc3Type: "triangle",
-        subOctaveGain: 0.28,
-        shimmerOctaveGain: 0.08,
-        fmRatio: 0,
-        fmIndex: 0,
-        fmDecaySec: 0.08,
-        attackSec: 0.011,
-        decaySec: 0.14,
-        sustainLevel: 0.68,
-        releaseRatio: 0.22,
-        stereoWidth: 0.34,
-        vibratoRateHz: 5.2,
-        vibratoDepthCents: isDarkTrap ? 7 : 10,
-        baseVol: 0.26,
-      };
-    }
-    case "pad": {
-      const voiceCount = 3;
-      return {
-        voiceCount,
-        detuneCents: 14,
-        gainCompensation: 1 / Math.sqrt(voiceCount),
-        filterStartCutoff: isVintage ? 1750 : 2350,
-        filterEndCutoff: 580,
-        filterQ: 1.35,
-        decayExp: 2.0,
-        osc1Type: "sawtooth",
-        osc2Type: "triangle",
-        osc3Type: "sawtooth",
-        subOctaveGain: 0.22,
-        shimmerOctaveGain: 0.14,
-        fmRatio: 0,
-        fmIndex: 0,
-        fmDecaySec: 0.12,
-        attackSec: 0.048,
-        decaySec: 0.18,
-        sustainLevel: 0.78,
-        releaseRatio: 0.28,
-        stereoWidth: 0.56,
-        vibratoRateHz: 3.4,
-        vibratoDepthCents: 5,
-        baseVol: 0.30,
-      };
-    }
-    case "pluck": {
-      // Authentic Dark Bell / Kalimba / Omnisphere FM Pluck (zero harsh saw buzz!)
+      // Clean warm dual-oscillator analog lead (zero mud, lightweight on mobile)
       const voiceCount = 2;
       return {
         voiceCount,
-        detuneCents: 5,
+        detuneCents: isDarkTrap ? 9 : 7,
         gainCompensation: 1 / Math.sqrt(voiceCount),
-        filterStartCutoff: isVintage ? 3600 : 5400,
-        filterEndCutoff: isDarkTrap ? 780 : 950,
-        filterQ: 2.4,
-        decayExp: 5.8,
+        filterStartCutoff: isVintage ? 2300 : 3200,
+        filterEndCutoff: isDarkTrap ? 580 : 720,
+        filterQ: 1.45,
+        decayExp: 4.0,
+        osc1Type: "sawtooth",
+        osc2Type: "triangle",
+        subOctaveGain: 0.14,
+        shimmerOctaveGain: 0,
+        fmRatio: 0,
+        fmIndex: 0,
+        fmDecaySec: 0.06,
+        attackSec: 0.012,
+        decaySec: 0.13,
+        sustainLevel: 0.64,
+        releaseRatio: 0.24,
+        stereoWidth: 0.24,
+        vibratoRateHz: 4.8,
+        vibratoDepthCents: 5,
+        baseVol: 0.24,
+      };
+    }
+    case "pad": {
+      // Warm silky 2-voice detuned chord pad (no overlapping buzz)
+      const voiceCount = 2;
+      return {
+        voiceCount,
+        detuneCents: 11,
+        gainCompensation: 1 / Math.sqrt(voiceCount),
+        filterStartCutoff: isVintage ? 1550 : 2050,
+        filterEndCutoff: 540,
+        filterQ: 1.0,
+        decayExp: 2.0,
+        osc1Type: "triangle",
+        osc2Type: "sawtooth",
+        subOctaveGain: 0.12,
+        shimmerOctaveGain: 0.08,
+        fmRatio: 0,
+        fmIndex: 0,
+        fmDecaySec: 0.1,
+        attackSec: 0.045,
+        decaySec: 0.18,
+        sustainLevel: 0.74,
+        releaseRatio: 0.30,
+        stereoWidth: 0.42,
+        vibratoRateHz: 3.2,
+        vibratoDepthCents: 4,
+        baseVol: 0.27,
+      };
+    }
+    case "pluck": {
+      // Clean Dark Bell / Kalimba / EP Pluck (pure sine carrier + musical FM index <= 0.95)
+      const voiceCount = 2;
+      return {
+        voiceCount,
+        detuneCents: 4,
+        gainCompensation: 1 / Math.sqrt(voiceCount),
+        filterStartCutoff: isVintage ? 3200 : 4400,
+        filterEndCutoff: isDarkTrap ? 760 : 920,
+        filterQ: 1.4,
+        decayExp: 5.5,
         osc1Type: "sine",
         osc2Type: "triangle",
-        subOctaveGain: 0.12,
-        shimmerOctaveGain: 0.24,
-        fmRatio: isWarmGroove ? 2.0 : 3.0, // 3:1 dark glassy bell, 2:1 warm Rhodes/kalimba
-        fmIndex: isDarkTrap ? 2.6 : 1.9,
-        fmDecaySec: 0.085,
-        attackSec: 0.0025,
+        subOctaveGain: 0.08,
+        shimmerOctaveGain: 0.14,
+        fmRatio: isWarmGroove ? 2.0 : 2.0, // Clean octave harmonic bell/kalimba (zero dissonant sidebands)
+        fmIndex: isDarkTrap ? 0.92 : 0.72,
+        fmDecaySec: 0.065,
+        attackSec: 0.004,
         decaySec: 0.11,
-        sustainLevel: 0.32,
-        releaseRatio: 0.32,
-        stereoWidth: 0.38,
+        sustainLevel: 0.28,
+        releaseRatio: 0.30,
+        stereoWidth: 0.28,
         vibratoRateHz: 0,
         vibratoDepthCents: 0,
-        baseVol: 0.31,
+        baseVol: 0.30,
       };
     }
     case "arp":
     default: {
-      // Crystalline bright pluck-arp with harmonic upper-octave sheen
+      // Crystalline glassy arp (pure sine FM carrier — zero triangle/sawtooth FM aliasing!)
       const voiceCount = 2;
       return {
         voiceCount,
-        detuneCents: 7,
+        detuneCents: 6,
         gainCompensation: 1 / Math.sqrt(voiceCount),
-        filterStartCutoff: 5200,
-        filterEndCutoff: 720,
-        filterQ: 2.6,
-        decayExp: 5.4,
-        osc1Type: "triangle",
-        osc2Type: "sawtooth",
-        subOctaveGain: 0.06,
-        shimmerOctaveGain: 0.28,
+        filterStartCutoff: 4200,
+        filterEndCutoff: 740,
+        filterQ: 1.5,
+        decayExp: 5.2,
+        osc1Type: "sine",
+        osc2Type: "triangle",
+        subOctaveGain: 0,
+        shimmerOctaveGain: 0.16,
         fmRatio: 2.0,
-        fmIndex: 1.15,
-        fmDecaySec: 0.055,
-        attackSec: 0.003,
-        decaySec: 0.075,
-        sustainLevel: 0.36,
+        fmIndex: 0.62,
+        fmDecaySec: 0.048,
+        attackSec: 0.004,
+        decaySec: 0.08,
+        sustainLevel: 0.32,
         releaseRatio: 0.26,
-        stereoWidth: 0.44,
+        stereoWidth: 0.32,
         vibratoRateHz: 0,
         vibratoDepthCents: 0,
-        baseVol: 0.27,
+        baseVol: 0.26,
       };
     }
   }

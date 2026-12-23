@@ -258,3 +258,53 @@ test("Master Upgrade - All 4 Master EQ profiles & 4 Hi-Hat FX modes stay within 
     assert.ok(maxPeak <= MASTER_BUS_CONFIG.peakCeiling + 1e-6, `HatFX ${hatFxMode} exceeded ceiling`);
   }
 });
+
+test("Mobile Smoothness & Groove Tightness - Hi-hats stay pocketed (<=2 non-adjacent rolls/bar) and melody notes never overlap", async () => {
+  const { getMelodySynthConfig } = await import("../lib/music/synthesis-presets.ts");
+  const styles = ["trap-br", "trap-uk", "trap-usa", "funk", "amapiano", "boombap-default"];
+
+  for (const style of styles) {
+    const drums = generateDrums({
+      style,
+      bpm: 140,
+      seed: 4242,
+      complexity: 5,
+      rollDensity: 90,
+    });
+    const rolls = drums.hits
+      .filter((h) => h.drum === "hat" && h.roll && h.roll.count > 1)
+      .sort((a, b) => a.step - b.step);
+    const openHats = drums.hits.filter((h) => h.drum === "open-hat");
+
+    assert.ok(rolls.length <= 2, `Expected <=2 hi-hat rolls per bar in ${style}, got ${rolls.length}`);
+    assert.ok(openHats.length <= 2, `Expected <=2 open-hats per bar in ${style}, got ${openHats.length}`);
+    for (let i = 1; i < rolls.length; i++) {
+      assert.ok(
+        rolls[i].step - rolls[i - 1].step >= 3,
+        `Adjacent hi-hat rolls detected in ${style} at steps ${rolls[i - 1].step} and ${rolls[i].step}`,
+      );
+    }
+
+    const melody = runMelodyPipeline(
+      { style, bpm: 140, key: "C", scale: "natural-minor", complexity: 4, seed: 4242 },
+      rng(4242),
+    );
+    for (let i = 0; i < melody.length - 1; i++) {
+      assert.ok(
+        melody[i].step + melody[i].duration <= melody[i + 1].step,
+        `Overlapping melody note in ${style}: step ${melody[i].step} dur ${melody[i].duration} overlaps ${melody[i + 1].step}`,
+      );
+    }
+  }
+
+  // Verify alias-free FM carrier invariant across all synth types
+  for (const synthType of ["lead", "pad", "pluck", "arp"]) {
+    const cfg = getMelodySynthConfig(synthType, "trap-br");
+    if (cfg.fmIndex > 0) {
+      assert.equal(cfg.osc1Type, "sine", `FM synth ${synthType} must use pure sine carrier to avoid buzz`);
+      assert.ok(cfg.fmIndex <= 1.1, `FM synth ${synthType} index (${cfg.fmIndex}) too high — risk of aliasing`);
+    }
+    assert.ok(cfg.voiceCount <= 2, `Synth ${synthType} voiceCount (${cfg.voiceCount}) should stay <=2 for mobile smoothness`);
+  }
+});
+

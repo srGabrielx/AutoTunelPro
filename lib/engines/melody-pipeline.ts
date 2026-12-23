@@ -277,8 +277,8 @@ function developPhrases(
       });
     }
 
-    // Subtle syncopated grace/passing ornament on higher complexity (never crowds downbeat)
-    if (ctx.complexity >= 4 && beat !== 0 && ctx.random() > 0.58) {
+    // Subtle syncopated grace/passing ornament on higher complexity (spacious, never crowds downbeat)
+    if (ctx.complexity >= 4 && beat !== 0 && ctx.random() > 0.74) {
       const weakStep = beatStart + (ctx.random() > 0.45 ? 3 : 1);
       if (weakStep < 16 && !notes.some((n) => n.step === weakStep)) {
         const anchorDegree = chord.tones[Math.floor(ctx.random() * chord.tones.length)];
@@ -486,13 +486,12 @@ function findNearestChordTone(
 }
 
 function selectOctave(ctx: PipelineContext, beat: number): number {
-  // Create a contour: start middle, reach up in beat 2, resolve in beat 3
-  const contour = [0, 0, 12, 0];
+  // Keep register cohesive and singable across all 4 beats (melodic peak comes from scale-degree lift)
+  const contour = [0, 0, 0, 0];
   const baseOctave = contour[beat] || 0;
 
-  // Complexity adds octave variety
-  if (ctx.complexity >= 4 && ctx.random() > 0.75) {
-    return baseOctave + (ctx.random() > 0.5 ? 12 : -12);
+  if (ctx.complexity >= 5 && beat === 2 && ctx.random() > 0.86) {
+    return baseOctave + 12;
   }
 
   return baseOctave;
@@ -547,7 +546,7 @@ export function runMelodyPipeline(options: GenerateOptions, random: () => number
     ];
   }
 
-  // Remove duplicate steps (keep first)
+  // Remove duplicate steps (keep first) and trim overlapping note tails so phrases stay crisp & articulated
   const seen = new Set<number>();
   const deduped: MelodyNote[] = [];
   for (const n of notes) {
@@ -557,5 +556,15 @@ export function runMelodyPipeline(options: GenerateOptions, random: () => number
     }
   }
 
-  return deduped.sort((a, b) => a.step - b.step);
+  deduped.sort((a, b) => a.step - b.step);
+  for (let i = 0; i < deduped.length; i++) {
+    const curr = deduped[i];
+    const next = deduped[i + 1];
+    const maxNonOverlapDur = next ? Math.max(1, next.step - curr.step) : Math.max(1, 16 - curr.step);
+    if (curr.duration > maxNonOverlapDur) {
+      deduped[i] = { ...curr, duration: maxNonOverlapDur };
+    }
+  }
+
+  return deduped;
 }

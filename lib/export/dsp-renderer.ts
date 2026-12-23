@@ -1053,10 +1053,13 @@ export function renderDspAudio({
               sampleRate
             );
 
-            const scaledCents = (ev.pitchCents ?? 0) * hatFx.pitchDropScale;
+            const scaledCents = Math.max(
+              -420,
+              Math.min(280, (ev.pitchCents ?? 0) * hatFx.pitchDropScale)
+            );
             const pitchRate = scaledCents !== 0 ? Math.pow(2, scaledCents / 1200) : 1.0;
 
-            // Deterministic 3D stereo auto-pan sweep on rolls + subtle groove micro-pan on straight hats
+            // Keep straight closed hats rock-solid centered; apply smooth stereo pan ONLY on rolls (matches audio-transport.ts)
             const stepIndex = Math.round(ev.startTick / 240);
             const subIndex = ev.subIndex ?? 0;
             let pan = 0;
@@ -1064,10 +1067,8 @@ export function renderDspAudio({
               const sweepDir = stepIndex % 2 === 0 ? 1 : -1;
               const phasePos = ((subIndex % 4) / 3) * 2 - 1; // -1 .. +1
               pan = sweepDir * phasePos * hatFx.stereoSpread;
-            } else {
-              pan = (stepIndex % 2 === 0 ? -0.1 : 0.1) * hatFx.stereoSpread;
             }
-            pan = Math.max(-0.85, Math.min(0.85, pan));
+            pan = Math.max(-0.65, Math.min(0.65, pan));
             const pL = Math.cos(((pan + 1) * Math.PI) / 4);
             const pR = Math.sin(((pan + 1) * Math.PI) / 4);
 

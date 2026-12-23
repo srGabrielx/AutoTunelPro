@@ -93,7 +93,13 @@ export class StudioWorkerClient {
     } catch (e) {
       console.warn("Studio worker could not be initialized:", e);
     }
+  }
 
+  private ensureExportWorker(): Worker | null {
+    if (this.exportWorker) return this.exportWorker;
+    if (typeof window === "undefined" || typeof Worker === "undefined" || this.isTerminated) {
+      return null;
+    }
     try {
       this.exportWorker = new Worker(
         new URL("../../workers/export.worker.ts", import.meta.url),
@@ -112,6 +118,7 @@ export class StudioWorkerClient {
     } catch (e) {
       console.warn("Export worker could not be initialized:", e);
     }
+    return this.exportWorker;
   }
 
   private rejectPendingForWorker(worker: Worker, message: string) {
@@ -305,7 +312,12 @@ export class StudioWorkerClient {
       requestId,
       payload,
     };
-    return this.send<ExportFileResponseData>(this.exportWorker, req, 30000, "export-midi");
+    return this.send<ExportFileResponseData>(
+      this.ensureExportWorker(),
+      req,
+      30000,
+      "export-midi",
+    );
   }
 
   public exportWav(payload: ExportWavPayload): Promise<ExportFileResponseData> {
@@ -315,7 +327,12 @@ export class StudioWorkerClient {
       requestId,
       payload,
     };
-    return this.send<ExportFileResponseData>(this.exportWorker, req, 60000, "export-wav");
+    return this.send<ExportFileResponseData>(
+      this.ensureExportWorker(),
+      req,
+      60000,
+      "export-wav",
+    );
   }
 
   public cancel(targetRequestId: string) {
