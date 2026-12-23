@@ -1,0 +1,12 @@
+.sites-runtime
+__git_backup__
+src-tauri
+.aistudio
+.playwright-cli
+public/assets/aistudio
+tests
+testing
+docs
+examples
+worker
+*.tsbuildinfo
