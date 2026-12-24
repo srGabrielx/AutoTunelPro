@@ -1241,6 +1241,35 @@ export default function BeatStudio() {
       setBassStyle(config.style);
       setDrumStyle(config.style);
 
+      // Sync drum kit, hi-hat FX & roll density with the preset style so presets stay clean and authentic
+      const presetDrumKit: DrumKitMode =
+        config.style === "trap-uk"
+          ? "drill-punch"
+          : config.style === "funk"
+            ? "funk-tamborzao"
+            : config.style === "amapiano"
+              ? "amapiano-log"
+              : config.style === "boombap-default" || config.style === "hip-hop" || config.style === "reggae-default"
+                ? "boom-bap"
+                : "trap-808";
+      const isTrapOrDrill =
+        config.style === "trap-br" || config.style === "trap-uk" || config.style === "trap-usa";
+      const presetHatFx: HatFxMode = isTrapOrDrill ? "trap-rolls" : "classic";
+      const presetRollDensity =
+        config.style === "trap-uk"
+          ? 65
+          : isTrapOrDrill
+            ? 55
+            : config.style === "amapiano" || config.style === "hiphop-default"
+              ? 35
+              : 10;
+      const presetDrumPattern: DrumPatternMode = "standard";
+
+      setDrumKit(presetDrumKit);
+      setHatFxMode(presetHatFx);
+      setDrumRollDensity(presetRollDensity);
+      setDrumPattern(presetDrumPattern);
+
       const labelMap: Record<MelodySynthType, string> = {
         lead: "Lead Principal",
         pad: "Pad / Harmonia",
@@ -1285,9 +1314,9 @@ export default function BeatStudio() {
             bassStyle: config.style,
             bassOctave: stateRef.current.bassOctave,
             drumStyle: config.style,
-            drumPattern: stateRef.current.drumPattern,
+            drumPattern: presetDrumPattern,
             swing: stateRef.current.drumSwing,
-            rollDensity: stateRef.current.drumRollDensity,
+            rollDensity: presetRollDensity,
             humanize: stateRef.current.drumHumanize,
             melodyLayers: updatedLayers.map((l) => ({
               id: l.id,

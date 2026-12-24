@@ -958,49 +958,53 @@ export function renderDspAudio({
               endLimit = Math.min(endLimit, nextHat + chokeFadeSamples);
             }
             const durSamples = Math.max(1, endLimit - startSample);
-            const vel = (currentVel / 127) * 0.21 * effectiveDrumsVol;
+            const vel = (currentVel / 127) * 0.20 * effectiveDrumsVol;
 
             const hpFilter = new BiquadFilter();
-            const cutoff = Math.min(
-              sampleRate * 0.43,
-              kitCfg.openHatCutoff * hatFx.cutoffMultiplier
+            const cutoff = Math.max(
+              5400,
+              Math.min(sampleRate * 0.43, kitCfg.openHatCutoff * hatFx.cutoffMultiplier)
             );
-            hpFilter.setHighpass(cutoff, hatFx.resonanceQ * 0.85, sampleRate);
+            hpFilter.setHighpass(cutoff, Math.min(0.9, hatFx.resonanceQ), sampleRate);
             const bpFilter = new BiquadFilter();
             bpFilter.setBandpass(
               Math.min(sampleRate * 0.43, kitCfg.hatBandpassFreq),
-              1.4,
+              1.1,
               sampleRate
             );
 
             // Subtle stereo placement for open hat
             const stepIndex = Math.round(ev.startTick / 240);
-            const pan = (stepIndex % 2 === 0 ? 0.16 : -0.16) * Math.min(1, hatFx.stereoSpread + 0.25);
+            const pan = (stepIndex % 2 === 0 ? 0.14 : -0.14) * Math.min(1, hatFx.stereoSpread + 0.2);
             const pL = Math.cos(((pan + 1) * Math.PI) / 4);
             const pR = Math.sin(((pan + 1) * Math.PI) / 4);
 
+            let prevNoise = 0;
             for (let n = 0; n < durSamples; n++) {
               const sampleIdx = startSample + n;
               if (sampleIdx >= sectionEndSample) break;
 
               const progress = n / Math.max(1, Math.floor(durSec * sampleRate));
               const t = n / sampleRate;
-              // Band-limited sinusoidal inharmonic cluster + ring shimmer (zero square aliasing)
+              const white = rng.nextNoise();
+              const airyNoise = (white - 0.80 * prevNoise) * 0.64;
+              prevNoise = white;
+
+              // Pure band-limited upper shimmer (zero whistling ring-mod difference tone!)
               let metal = 0;
+              let activePartials = 0;
               for (let f = 0; f < kitCfg.hatInharmonicFreqs.length; f++) {
                 const freq = kitCfg.hatInharmonicFreqs[f];
-                if (freq < sampleRate * 0.45) {
-                  metal += Math.sin(2 * Math.PI * freq * t) * 0.24;
+                if (freq < sampleRate * 0.44) {
+                  metal += Math.sin(2 * Math.PI * freq * t);
+                  activePartials++;
                 }
               }
-              const ringMod =
-                Math.sin(2 * Math.PI * kitCfg.hatInharmonicFreqs[0] * t) *
-                Math.sin(2 * Math.PI * kitCfg.hatInharmonicFreqs[3] * t) *
-                0.35;
+              if (activePartials > 0) metal /= activePartials;
 
               const rawSig =
-                (metal + ringMod) * (kitCfg.hatMetalRatio * 0.82) +
-                rng.nextNoise() * (kitCfg.hatNoiseRatio * 1.15);
+                metal * (kitCfg.hatMetalRatio * 0.72) +
+                airyNoise * (kitCfg.hatNoiseRatio * 1.18);
               let env = vel * Math.exp(-progress * 4.4);
               const remaining = durSamples - n;
               if (remaining < chokeFadeSamples) {
@@ -1013,92 +1017,94 @@ export function renderDspAudio({
               hatBusR[sampleIdx] += shaped * pR;
             }
           } else {
-            // Closed Hat with 3D Stereo Auto-Pan Rolls, Pitch Drop, Filter Sweep & Silky Shimmer
-            const isRollSub = (ev.subIndex ?? 0) > 0 || ev.pitchCents !== undefined || ev.filterCurve !== undefined;
-            const durSec = (isRollSub ? 0.032 : 0.042) * hatFx.rollTightness;
+            // Closed Hat — crisp noise core + subtle upper shimmer, tight non-overlapping rolls (matches audio-transport.ts)
+            const rollCount = Math.max(1, ev.rollCount ?? 1);
+            const isRollSub =
+              rollCount > 1 || (ev.subIndex ?? 0) > 0 || ev.pitchCents !== undefined || ev.filterCurve !== undefined;
+            const baseDurSec = (isRollSub ? 0.028 : 0.040) * hatFx.rollTightness;
+            const nextHat = hatStartSamples.find((s) => s > startSample);
+            const nextGapSec = nextHat !== undefined ? (nextHat - startSample) / sampleRate : 1.0;
+            const durSec = isRollSub
+              ? Math.max(0.015, Math.min(baseDurSec, nextGapSec * 0.78))
+              : baseDurSec;
             let endLimit = Math.min(
               startSample + Math.floor(durSec * sampleRate),
               sectionEndSample
             );
-            const nextHat = hatStartSamples.find((s) => s > startSample && s < endLimit);
             const chokeFadeSamples = Math.max(1, Math.floor(0.0025 * sampleRate));
-            if (nextHat !== undefined) {
+            if (nextHat !== undefined && nextHat < endLimit) {
               endLimit = Math.min(endLimit, nextHat + chokeFadeSamples);
             }
             const durSamples = Math.max(1, endLimit - startSample);
             const velNorm = Math.max(0.15, Math.min(1, currentVel / 127));
-            const vel = velNorm * 0.19 * effectiveDrumsVol;
-            const velBright = 0.78 + velNorm * 0.34;
+            const vel = velNorm * (isRollSub ? 0.165 : 0.185) * effectiveDrumsVol;
+            const velBright = 0.90 + velNorm * 0.16;
 
+            const subIndex = ev.subIndex ?? 0;
+            const minHatCutoff = 5800;
             const hpFilter = new BiquadFilter();
             const baseCutoff = kitCfg.hatFilterCutoff * hatFx.cutoffMultiplier * velBright;
-            const startCutoff = Math.min(
-              sampleRate * 0.43,
-              ev.filterCurve
-                ? Math.max(1200, ev.filterCurve.startHz * hatFx.cutoffMultiplier)
-                : baseCutoff
-            );
-            const endCutoff = Math.min(
-              sampleRate * 0.43,
-              ev.filterCurve
-                ? Math.max(1200, ev.filterCurve.endHz * hatFx.cutoffMultiplier)
-                : startCutoff
-            );
-            hpFilter.setHighpass(startCutoff, hatFx.resonanceQ, sampleRate);
+            let resolvedCutoff = Math.max(minHatCutoff, Math.min(sampleRate * 0.43, baseCutoff));
+            if (ev.filterCurve) {
+              const sweepProgress = rollCount > 1 ? subIndex / Math.max(1, rollCount - 1) : 0;
+              const interpHz =
+                ev.filterCurve.startHz + (ev.filterCurve.endHz - ev.filterCurve.startHz) * sweepProgress;
+              resolvedCutoff = Math.max(
+                minHatCutoff,
+                Math.min(sampleRate * 0.43, interpHz * hatFx.cutoffMultiplier)
+              );
+            }
+            hpFilter.setHighpass(resolvedCutoff, Math.min(0.95, hatFx.resonanceQ), sampleRate);
 
             const bpFilter = new BiquadFilter();
             bpFilter.setBandpass(
               Math.min(sampleRate * 0.43, kitCfg.hatBandpassFreq * velBright),
-              1.6,
+              1.2,
               sampleRate
             );
 
             const scaledCents = Math.max(
-              -420,
-              Math.min(280, (ev.pitchCents ?? 0) * hatFx.pitchDropScale)
+              -260,
+              Math.min(200, (ev.pitchCents ?? 0) * hatFx.pitchDropScale)
             );
             const pitchRate = scaledCents !== 0 ? Math.pow(2, scaledCents / 1200) : 1.0;
 
             // Keep straight closed hats rock-solid centered; apply smooth stereo pan ONLY on rolls (matches audio-transport.ts)
             const stepIndex = Math.round(ev.startTick / 240);
-            const subIndex = ev.subIndex ?? 0;
             let pan = 0;
             if (isRollSub) {
               const sweepDir = stepIndex % 2 === 0 ? 1 : -1;
-              const phasePos = ((subIndex % 4) / 3) * 2 - 1; // -1 .. +1
+              const phasePos = rollCount > 1 ? (subIndex / (rollCount - 1)) * 2 - 1 : 0;
               pan = sweepDir * phasePos * hatFx.stereoSpread;
             }
-            pan = Math.max(-0.65, Math.min(0.65, pan));
+            pan = Math.max(-0.55, Math.min(0.55, pan));
             const pL = Math.cos(((pan + 1) * Math.PI) / 4);
             const pR = Math.sin(((pan + 1) * Math.PI) / 4);
 
+            let prevNoise = 0;
             for (let n = 0; n < durSamples; n++) {
               const sampleIdx = startSample + n;
               if (sampleIdx >= sectionEndSample) break;
 
               const progress = n / Math.max(1, Math.floor(durSec * sampleRate));
-              if (ev.filterCurve && n % 16 === 0) {
-                const c = Math.min(
-                  sampleRate * 0.43,
-                  startCutoff * Math.pow(endCutoff / Math.max(200, startCutoff), Math.min(1, progress))
-                );
-                hpFilter.setHighpass(c, hatFx.resonanceQ, sampleRate);
-              }
               const t = n / sampleRate;
+              const white = rng.nextNoise();
+              const airyNoise = (white - 0.84 * prevNoise) * 0.62;
+              prevNoise = white;
+
               let metal = 0;
+              let activePartials = 0;
               for (let f = 0; f < kitCfg.hatInharmonicFreqs.length; f++) {
                 const freq = kitCfg.hatInharmonicFreqs[f] * pitchRate;
-                if (freq < sampleRate * 0.45) {
-                  metal += Math.sin(2 * Math.PI * freq * t) * 0.24;
+                if (freq < sampleRate * 0.44) {
+                  metal += Math.sin(2 * Math.PI * freq * t);
+                  activePartials++;
                 }
               }
-              const ringMod =
-                Math.sin(2 * Math.PI * kitCfg.hatInharmonicFreqs[1] * pitchRate * t) *
-                Math.sin(2 * Math.PI * kitCfg.hatInharmonicFreqs[4] * pitchRate * t) *
-                0.32;
+              if (activePartials > 0) metal /= activePartials;
 
               const rawSig =
-                (metal + ringMod) * kitCfg.hatMetalRatio + rng.nextNoise() * kitCfg.hatNoiseRatio;
+                metal * (kitCfg.hatMetalRatio * 0.68) + airyNoise * (kitCfg.hatNoiseRatio * 1.15);
               let env = vel * Math.exp(-progress * 11.5);
               const remaining = durSamples - n;
               if (remaining < chokeFadeSamples) {

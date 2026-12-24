@@ -339,6 +339,14 @@ function dedupeDrums(hits: DrumHit[]): DrumHit[] {
       velocity: Math.max(previous.velocity, normalized.velocity),
     });
   }
+
+  // Enforce physical hi-hat exclusivity: closed hat & open-hat CANNOT strike on the same step!
+  for (let step = 0; step < STEPS_PER_BAR; step++) {
+    if (unique.has(`${step}:open-hat`) && unique.has(`${step}:hat`)) {
+      unique.delete(`${step}:hat`);
+    }
+  }
+
   return [...unique.values()].sort((left, right) =>
     left.step - right.step || left.drum.localeCompare(right.drum)
   );
@@ -381,15 +389,33 @@ function buildDrumDna(
     for (const step of [4, 12]) {
       patterned.push(makeProfileHit(input, seed, "snare", step));
     }
+    const openHatSteps = new Set(
+      patterned.filter((h) => h.drum === "open-hat").map((h) => h.step)
+    );
     for (let step = 0; step < STEPS_PER_BAR; step++) {
-      patterned.push(makeProfileHit(input, seed, "hat", step));
+      // Never collide on an open-hat step or immediately choke it on step + 1
+      if (openHatSteps.has(step) || openHatSteps.has(step - 1)) continue;
+      if (!patterned.some((h) => h.drum === "hat" && h.step === step)) {
+        const hit = makeProfileHit(input, seed, "hat", step);
+        patterned.push({
+          ...hit,
+          velocity: step % 2 === 1 ? clampVelocity(hit.velocity * 0.72) : hit.velocity,
+        });
+      }
     }
   } else if (input.drumPattern === "triplet-rolls") {
-    patterned = patterned.map((hit) =>
-      hit.drum === "hat" && hit.step % 2 === 1
-        ? { ...hit, roll: hit.roll ?? { count: 3, velocityCurve: "decrescendo" } }
-        : hit
-    );
+    // Apply musical non-adjacent triplet rolls ONLY on key anchor slots (max 2 per bar)
+    const tripletAnchors = new Set([3, 11]);
+    let tripletCount = patterned.filter((h) => h.drum === "hat" && (h.roll?.count ?? 1) > 1).length;
+    patterned = patterned.map((hit) => {
+      if (hit.drum !== "hat") return hit;
+      if (hit.roll && hit.roll.count > 1) return { ...hit, roll: { ...hit.roll, count: 3 } };
+      if (tripletAnchors.has(hit.step) && tripletCount < 2) {
+        tripletCount++;
+        return { ...hit, roll: { count: 3, velocityCurve: "decrescendo" } };
+      }
+      return hit;
+    });
   }
 
   return {
@@ -407,8 +433,10 @@ function shapeDrumsForSection(
   sectionSeed: number,
 ): DrumResult {
   const profile = STYLES[input.drumStyle];
+  const { drumProfile } = extractProfiles(input);
+  const allowsHatRolls = drumProfile.hatRolls !== false && (input.rollDensity ?? 65) > 15;
   const firstKick = profile.kick[0] ?? 0;
-  
+
   // Arranjo Aditivo: Intro parte de um subconjunto enxuto do DNA, Verse/Drop expandem
   let hits: DrumHit[];
   if (section.type === "intro") {
@@ -417,32 +445,65 @@ function shapeDrumsForSection(
       if (hit.drum === "kick") return hit.step === firstKick || hit.step % 8 === 0;
       if (hit.drum === "snare" || hit.drum === "clap") return hit.step === 8 || hit.step === 12;
       if (hit.drum === "hat" || hit.drum === "open-hat") return hit.step % 4 === 0;
-      return false; // crash/ride: não no intro
+      return false;
     });
   } else {
-    hits = [...dna.hits];
+    hits = dna.hits.map((hit) => ({ ...hit, roll: hit.roll ? { ...hit.roll } : undefined }));
   }
 
-  // Adições por seção para desenvolvimento musical
+  // Adições por seção para desenvolvimento musical (sem colisões nem rolls colados!)
   if (section.type === "drop") {
-    // Adiciona open-hat no início do drop para impacto
+    // Open-hat limpo no tempo 1 do drop: remove hat fechado no step 0 (e ghost no step 1) para evitar colisão 0ms
+    hits = hits.filter((h) => !(h.drum === "hat" && (h.step === 0 || (h.step === 1 && !h.roll))));
     if (!hits.some((h) => h.drum === "open-hat" && h.step === 0)) {
       hits.push(makeProfileHit(input, sectionSeed, "open-hat", 0));
     }
-    // Aumenta densidade de kicks e hats
+
+    // Adiciona kick extra de energia no drop (mantém progressão de densidade intro < verse < drop)
     if (!hits.some((h) => h.drum === "kick" && h.step === 14)) {
       hits.push(makeProfileHit(input, sectionSeed, "kick", 14));
     }
-    hits = hits.map((hit) =>
-      hit.drum === "hat" && (hit.step % 4 === 3 || hit.step === 10)
-        ? { ...hit, roll: hit.roll ?? { count: 2, velocityCurve: "flat" } }
-        : hit
-    );
+    if (!hits.some((h) => h.drum === "clap" && h.step === 12) && !hits.some((h) => h.drum === "snare" && h.step === 12)) {
+      hits.push(makeProfileHit(input, sectionSeed, "clap", 12));
+    }
+
+    // No máximo 1 roll adicional no drop, respeitando espaçamento >= 3 steps e limite de 2 rolls por compasso
+    if (allowsHatRolls) {
+      const existingRollSteps = hits
+        .filter((h) => h.drum === "hat" && h.roll && h.roll.count > 1)
+        .map((h) => h.step);
+      const openHatSteps = new Set(
+        hits.filter((h) => h.drum === "open-hat").map((h) => h.step)
+      );
+      if (existingRollSteps.length < 2) {
+        const dropRollCandidates = [11, 7, 3, 15];
+        for (const candidateStep of dropRollCandidates) {
+          const farFromRolls = existingRollSteps.every((rs) => Math.abs(rs - candidateStep) >= 3);
+          const farFromOpenHat =
+            !openHatSteps.has(candidateStep) &&
+            !openHatSteps.has(candidateStep - 1) &&
+            !openHatSteps.has(candidateStep + 1);
+          if (!farFromRolls || !farFromOpenHat) continue;
+
+          const existingHat = hits.find((h) => h.drum === "hat" && h.step === candidateStep);
+          const rollCount: 2 | 3 = input.drumPattern === "triplet-rolls" ? 3 : 2;
+          if (existingHat) {
+            existingHat.roll = { count: rollCount, velocityCurve: "crescendo" };
+          } else {
+            hits.push({
+              ...makeProfileHit(input, sectionSeed, "hat", candidateStep),
+              roll: { count: rollCount, velocityCurve: "crescendo" },
+            });
+          }
+          break;
+        }
+      }
+    }
   }
 
   if (section.type === "verse") {
-    // Adiciona groove leve no hi-hat
-    if (!hits.some((h) => h.drum === "hat" && h.step === 14)) {
+    // Adiciona groove leve no hi-hat apenas se step 14 estiver livre (nunca sobre open-hat!)
+    if (!hits.some((h) => (h.drum === "hat" || h.drum === "open-hat") && h.step === 14)) {
       hits.push(makeProfileHit(input, sectionSeed, "hat", 14));
     }
   }
@@ -451,16 +512,29 @@ function shapeDrumsForSection(
     hits.push(makeProfileHit(input, sectionSeed, "kick", firstKick));
   }
 
-  // Preenchimentos (Fills) determinísticos de final de seção
+  // Preenchimentos (Fills) determinísticos de final de seção — nunca colados em outro roll ou open-hat
   if (section.type !== "drop") {
-    hits = hits.filter((hit) => !(hit.step === 15 && hit.drum === "hat"));
-    hits.push({
-      ...makeProfileHit(input, sectionSeed, "hat", 15),
-      roll: {
-        count: input.drumPattern === "triplet-rolls" ? 3 : 2,
-        velocityCurve: "crescendo",
-      },
-    });
+    const hasOpenHatAt14 = hits.some((h) => h.drum === "open-hat" && h.step === 14);
+    if (!hasOpenHatAt14) {
+      hits = hits.filter((hit) => !(hit.step === 15 && hit.drum === "hat"));
+      if (allowsHatRolls) {
+        // Evita rolls adjacentes (remove roll em 13/14 mantendo o golpe simples)
+        for (const h of hits) {
+          if (h.drum === "hat" && (h.step === 13 || h.step === 14) && h.roll) {
+            delete h.roll;
+          }
+        }
+        hits.push({
+          ...makeProfileHit(input, sectionSeed, "hat", 15),
+          roll: {
+            count: input.drumPattern === "triplet-rolls" ? 3 : 2,
+            velocityCurve: "crescendo",
+          },
+        });
+      } else {
+        hits.push(makeProfileHit(input, sectionSeed, "hat", 15));
+      }
+    }
   }
 
   const velocityMultiplier = 0.72 + section.energy * 0.38;

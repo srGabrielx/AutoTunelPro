@@ -172,7 +172,12 @@ export function generateDrums(options: GenerateOptions): DrumResult {
     // 1. Snare / Clap Placement
     const mainSnareDrum: DrumHit["drum"] = deterministicRng(seed, "prefer-clap", 0) > 0.4 ? "clap" : "snare";
     
-    const snareSteps = profile?.snareOn ?? [4, 12];
+    const rawSnareOn = profile?.snareOn;
+    const snareSteps = !rawSnareOn || rawSnareOn.length === 0
+      ? [4, 12]
+      : rawSnareOn.every((v) => v >= 1 && v <= 4)
+        ? rawSnareOn.map((beat) => (beat - 1) * 4)
+        : rawSnareOn;
 
     snareSteps.forEach(snareStep => {
       const globalStep = barStart + snareStep;
@@ -210,8 +215,24 @@ export function generateDrums(options: GenerateOptions): DrumResult {
     }
 
     // 3. Hi-Hats — Clean 8th-note groove foundation + selective pocket 16ths & strictly capped non-adjacent rolls
+    const safeBpm = Math.max(40, Math.min(300, options.bpm || 140));
+    const stepDurationMs = (60 / safeBpm / 4) * 1000;
+    const minSubHitGapMs = 35;
+    const maxMusicalRollCount: 2 | 3 | 4 | 6 =
+      stepDurationMs / 6 >= minSubHitGapMs
+        ? 6
+        : stepDurationMs / 4 >= minSubHitGapMs
+          ? 4
+          : stepDurationMs / 3 >= minSubHitGapMs
+            ? 3
+            : 2;
+
     const maxRollsPerBar =
-      effectiveRolls <= 15 ? 0 : effectiveRolls >= 70 ? 2 : 1;
+      effectiveRolls <= 15 || profile?.hatRolls === false
+        ? 0
+        : effectiveRolls >= 70
+          ? 2
+          : 1;
     const maxOpenHatsPerBar = comp >= 3 ? 2 : 1;
     const maxGhostSixteenthsPerBar = comp >= 4 ? 2 : comp >= 3 ? 1 : 0;
     const rollChanceThreshold = 1.0 - (effectiveRolls / 100) * 0.56;
@@ -285,12 +306,15 @@ export function generateDrums(options: GenerateOptions): DrumResult {
       if (canRollHere && deterministicRng(seed, "hat-roll", s) > dynamicRollChance) {
         const favored = profile?.favoredRollCount ?? dna.favoredRollCount;
         const rollPick = deterministicRng(seed, "roll-count", s);
-        const rollCount: DrumRoll["count"] =
+        const rawRollCount: DrumRoll["count"] =
           comp >= 5 && localStep === 15 && effectiveRolls >= 85 && rollPick > 0.72
             ? 6
             : rollPick > 0.42
               ? favored
               : 2;
+        // Clamp subdivision so sub-hits never collapse into an unintelligible <30ms buzz at high BPMs
+        const rollCount: DrumRoll["count"] =
+          rawRollCount > maxMusicalRollCount ? maxMusicalRollCount : rawRollCount;
 
         const pitchProb =
           (profile?.pitchDropProbability ?? dna.pitchDropProbability) +
@@ -303,7 +327,7 @@ export function generateDrums(options: GenerateOptions): DrumResult {
             ? "crescendo"
             : "decrescendo";
 
-        // Tight, musical pitch drop / drill bounce curves (stays crisp and natural, never laser-like)
+        // Tight, subtle musical pitch drop / drill bounce curves (stays crisp and natural, never laser-like)
         let pitchCurve: DrumRoll["pitchCurve"] = undefined;
         if (appliesPitchDrop) {
           if (rollCount >= 3) {
@@ -312,38 +336,38 @@ export function generateDrums(options: GenerateOptions): DrumResult {
               deterministicRng(seed, "drill-bounce", s) > 0.55;
             pitchCurve = drillBounce
               ? {
-                  startCents: 140,
-                  endCents: -280,
-                  durationMs: 120,
+                  startCents: 90,
+                  endCents: -190,
+                  durationMs: Math.round(stepDurationMs),
                 }
               : {
                   startCents: 0,
-                  endCents: rollCount >= 4 ? -340 : -280,
-                  durationMs: 125,
+                  endCents: -210,
+                  durationMs: Math.round(stepDurationMs),
                 };
           } else {
             pitchCurve = {
               startCents: 0,
-              endCents: -190,
-              durationMs: 85,
+              endCents: -135,
+              durationMs: Math.round(stepDurationMs * 0.85),
             };
           }
         }
 
-        // Dynamic filter sweep on rolls
+        // Dynamic filter sweep strictly inside crisp hi-hat air band (>= 6600Hz, zero mid-range honk)
         let filterCurve: DrumRoll["filterCurve"] = undefined;
         if (deterministicRng(seed, "roll-filter", s) > 0.25) {
           if (velocityCurve === "crescendo" && !pitchCurve) {
             filterCurve = {
-              startHz: 4800,
-              endHz: 9400,
-              durationMs: 120,
+              startHz: 6600,
+              endHz: 10200,
+              durationMs: Math.round(stepDurationMs),
             };
           } else {
             filterCurve = {
-              startHz: 9200,
-              endHz: 5000,
-              durationMs: 125,
+              startHz: 10000,
+              endHz: 6800,
+              durationMs: Math.round(stepDurationMs),
             };
           }
         }

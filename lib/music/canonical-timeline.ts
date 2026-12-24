@@ -70,6 +70,7 @@ export interface CanonicalTimelineEvent {
   sourceId?: string;
   instrument?: "kick" | "snare" | "clap" | "hat" | "open-hat";
   subIndex?: number;
+  rollCount?: number;
   microTimingMs?: number;
   pitchCents?: number;
   filterCurve?: {
@@ -526,6 +527,7 @@ export function buildCanonicalTimeline({
             sourceId,
             instrument: grooveEvent.instrument,
             subIndex: grooveEvent.subIndex,
+            rollCount: grooveEvent.rollCount,
             microTimingMs: grooveEvent.microTimingMs,
             pitchCents: grooveEvent.pitchCents,
             filterCurve: grooveEvent.filterCurve,

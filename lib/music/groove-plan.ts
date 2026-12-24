@@ -6,6 +6,7 @@ export interface GrooveEvent {
   instrument: "kick" | "snare" | "clap" | "hat" | "open-hat";
   step: number;
   subIndex: number;
+  rollCount?: number;
   timeSeconds: number;
   velocity: number;
   microTimingMs: number;
@@ -92,6 +93,7 @@ export function buildGrooveEventPlan(input: BuildGroovePlanInput): GrooveEvent[]
         instrument: hit.drum,
         step: hit.step,
         subIndex,
+        rollCount,
         timeSeconds,
         velocity,
         microTimingMs,

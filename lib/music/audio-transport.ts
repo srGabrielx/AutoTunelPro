@@ -736,44 +736,63 @@ export class SampleAccurateAudioEngine {
     const inharmonicFreqs = kitConfig.hatInharmonicFreqs;
     const metalRatio = kitConfig.hatMetalRatio;
     const noiseRatio = kitConfig.hatNoiseRatio;
+    const nyquistSafe = sampleRate * 0.44;
 
-    // Closed Hat metallic + crisp air buffer (0.085s) — band-limited harmonic sine/ring mix (zero aliasing buzz!)
-    const hatSamples = Math.ceil(sampleRate * 0.085);
+    // Closed Hat studio noise + upper cymbal shimmer pool (0.55s).
+    // Longer deterministic pool lets playHat slice uncorrelated offsets per hit,
+    // completely eliminating comb-filtering / flanging during rolls, with ZERO low-mid ring-mod whistles!
+    const hatSamples = Math.ceil(sampleRate * 0.55);
     this.hatNoiseBuffer = ctx.createBuffer(1, hatSamples, sampleRate);
     const hData = this.hatNoiseBuffer.getChannelData(0);
+    let prevNoise = 0;
     for (let i = 0; i < hatSamples; i++) {
       const t = i / sampleRate;
+      const white = nextNoise();
+      // 1-pole high-pass pre-emphasis removes low/mid mud naturally before Biquad shaping
+      const airyNoise = (white - 0.84 * prevNoise) * 0.62;
+      prevNoise = white;
+
       let metal = 0;
+      let activePartials = 0;
       for (let f = 0; f < inharmonicFreqs.length; f++) {
-        // Smooth clipped high-frequency metallic shimmer (no harsh low-frequency square aliasing)
-        const s = Math.sin(2 * Math.PI * inharmonicFreqs[f] * t);
-        metal += Math.tanh(s * 2.2) * (1 / inharmonicFreqs.length);
+        const freq = inharmonicFreqs[f];
+        if (freq < nyquistSafe) {
+          // Pure band-limited upper sine partials (no tanh distortion or difference-tone whistling)
+          metal += Math.sin(2 * Math.PI * freq * t);
+          activePartials++;
+        }
       }
-      // Subtle ring-modulation transient crispness
-      const ring = Math.sin(2 * Math.PI * 5840 * t) * Math.sin(2 * Math.PI * 8430 * t);
-      const noise = nextNoise();
-      const raw = (metal * 0.78 + ring * 0.22) * metalRatio + noise * noiseRatio;
-      // Add ultra-fast 1.5ms metallic transient stick click
-      const click = t < 0.0018 ? (1 - t / 0.0018) * noise * 0.45 : 0;
-      hData[i] = Math.max(-1, Math.min(1, raw + click));
+      if (activePartials > 0) metal /= activePartials;
+
+      const raw = metal * metalRatio * 0.68 + airyNoise * noiseRatio * 1.15;
+      hData[i] = Math.max(-1, Math.min(1, raw));
     }
 
-    // Open-hat metallic shimmer buffer (0.34s)
-    const ohSamples = Math.ceil(sampleRate * 0.34);
+    // Open-hat airy cymbal shimmer buffer (0.36s) — clean noise + upper shimmer, zero whistling ring-mod
+    const ohSamples = Math.ceil(sampleRate * 0.36);
     this.openHatNoiseBuffer = ctx.createBuffer(1, ohSamples, sampleRate);
     const ohData = this.openHatNoiseBuffer.getChannelData(0);
+    let prevOhNoise = 0;
     for (let i = 0; i < ohSamples; i++) {
       const t = i / sampleRate;
+      const white = nextNoise();
+      const airyNoise = (white - 0.80 * prevOhNoise) * 0.64;
+      prevOhNoise = white;
+
       let metal = 0;
+      let activePartials = 0;
       for (let f = 0; f < inharmonicFreqs.length; f++) {
-        const s = Math.sin(2 * Math.PI * inharmonicFreqs[f] * t);
-        metal += Math.tanh(s * 2.0) * (1 / inharmonicFreqs.length);
+        const freq = inharmonicFreqs[f];
+        if (freq < nyquistSafe) {
+          metal += Math.sin(2 * Math.PI * freq * t);
+          activePartials++;
+        }
       }
-      const ring = Math.sin(2 * Math.PI * 5420 * t) * Math.sin(2 * Math.PI * 7890 * t);
-      const noise = nextNoise();
+      if (activePartials > 0) metal /= activePartials;
+
       ohData[i] = Math.max(
         -1,
-        Math.min(1, (metal * 0.72 + ring * 0.28) * (metalRatio * 0.9) + noise * (noiseRatio * 1.1))
+        Math.min(1, metal * (metalRatio * 0.72) + airyNoise * (noiseRatio * 1.18))
       );
     }
   }
@@ -840,30 +859,30 @@ export class SampleAccurateAudioEngine {
     let tail: AudioNode = this.hatBusGain;
 
     if (typeof ctx.createBiquadFilter === "function") {
-      // Persistent metallic sheen peak EQ on bus (eliminates per-hit peaking BiquadFilter allocation!)
+      // Gentle upper sheen EQ on bus (low Q prevents any resonant metallic ringing)
       this.hatSheenPeak = ctx.createBiquadFilter();
       this.hatSheenPeak.type = "peaking";
       this.hatSheenPeak.frequency.value = kitCfg.hatBandpassFreq;
-      this.hatSheenPeak.Q.value = 1.4;
-      this.hatSheenPeak.gain.value = 2.4 * fx.airBoost;
+      this.hatSheenPeak.Q.value = 1.0;
+      this.hatSheenPeak.gain.value = 1.5 * fx.airBoost;
       tail.connect(this.hatSheenPeak);
       tail = this.hatSheenPeak;
 
       this.hatAirShelf = ctx.createBiquadFilter();
       this.hatAirShelf.type = "highshelf";
-      this.hatAirShelf.frequency.value = 9800;
-      this.hatAirShelf.gain.value = (fx.airBoost - 1.0) * 6.5;
+      this.hatAirShelf.frequency.value = 10200;
+      this.hatAirShelf.gain.value = (fx.airBoost - 1.0) * 4.5;
       tail.connect(this.hatAirShelf);
       tail = this.hatAirShelf;
     }
 
     if (typeof ctx.createDynamicsCompressor === "function") {
       this.hatBusLimiter = ctx.createDynamicsCompressor();
-      this.hatBusLimiter.threshold.value = -9.0;
-      this.hatBusLimiter.knee.value = 2.0;
-      this.hatBusLimiter.ratio.value = 14.0;
-      this.hatBusLimiter.attack.value = 0.001;
-      this.hatBusLimiter.release.value = 0.032;
+      this.hatBusLimiter.threshold.value = -6.0;
+      this.hatBusLimiter.knee.value = 4.0;
+      this.hatBusLimiter.ratio.value = 6.0;
+      this.hatBusLimiter.attack.value = 0.002;
+      this.hatBusLimiter.release.value = 0.045;
       tail.connect(this.hatBusLimiter);
       this.hatBusLimiter.connect(drumsTrack);
     } else {
@@ -1311,6 +1330,7 @@ export class SampleAccurateAudioEngine {
           instrument: canonicalEvent.instrument,
           step: targetStep,
           subIndex: canonicalEvent.subIndex ?? 0,
+          rollCount: canonicalEvent.rollCount ?? 1,
           timeSeconds: ticksToSeconds(canonicalEvent.startTick, this.bpm),
           velocity: canonicalEvent.velocity,
           microTimingMs: canonicalEvent.microTimingMs ?? 0,
@@ -1598,11 +1618,6 @@ export class SampleAccurateAudioEngine {
 
     // 3. Drums with Pre-Calculated Groove Event Plan
     if (this.playbackMode === "all" || this.playbackMode === "drums") {
-      let hatRollCount = 0;
-      for (let i = 0; i < event.grooveEvents.length; i++) {
-        if (event.grooveEvents[i].instrument === "hat") hatRollCount++;
-      }
-
       const minSafeTime = this.ctx ? this.ctx.currentTime + 0.002 : 0;
       for (let i = 0; i < event.grooveEvents.length; i++) {
         const ev = event.grooveEvents[i];
@@ -1627,7 +1642,9 @@ export class SampleAccurateAudioEngine {
             ev.pitchCents,
             ev.filterCurve,
             ev.subIndex ?? 0,
-            Math.max(1, hatRollCount)
+            Math.max(1, ev.rollCount ?? 1),
+            stepDuration,
+            patternStep
           );
         }
       }
@@ -1806,11 +1823,13 @@ export class SampleAccurateAudioEngine {
     pitchCents?: number,
     filterCurve?: { startHz: number; endHz: number; durationMs: number },
     subIndex = 0,
-    rollCount = 1
+    rollCount = 1,
+    stepDuration = 0.11,
+    stepIndex = 0
   ) {
     if (!this.ctx || !this.hatNoiseBuffer) return;
 
-    // Choke ONLY open-hat when a closed hat hits (never self-choke rapid closed-hat rolls -> zero zipper click!)
+    // Choke open-hat when a closed hat hits (authentic acoustic pedal choke)
     if (this.lastOpenHatVoice) {
       this.chokeVoice(this.lastOpenHatVoice, when, 0.005);
       this.lastOpenHatVoice = null;
@@ -1822,60 +1841,62 @@ export class SampleAccurateAudioEngine {
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.hatNoiseBuffer;
 
-    // Musical Pitch Drop / Bounce on Rolls (clamped strictly to crisp acoustic range)
+    // Subtle, musical pitch drop/bounce on rolls (strictly inside crisp hi-hat acoustic range)
     const rawCents = (pitchCents ?? 0) * fxCfg.pitchDropScale;
-    const effectiveCents = Math.max(-420, Math.min(280, rawCents));
+    const effectiveCents = Math.max(-260, Math.min(200, rawCents));
     if (effectiveCents !== 0) {
       try {
-        const rate = Math.max(0.72, Math.min(1.25, Math.pow(2, effectiveCents / 1200)));
+        const rate = Math.max(0.84, Math.min(1.14, Math.pow(2, effectiveCents / 1200)));
         noise.playbackRate.setValueAtTime(rate, when);
       } catch {}
     }
 
-    // Velocity-sensitive brightness + optional Filter Curve Sweep (metallic sheen lives persistently on hatBus)
+    // Velocity-sensitive brightness + smooth roll filter interpolation (floor >= 5800Hz -> zero mid-range whistle!)
     const velNorm = Math.max(0.15, Math.min(1, velocity / 127));
     const filter = this.ctx.createBiquadFilter();
     filter.type = "highpass";
-    filter.Q.value = fxCfg.resonanceQ;
+    filter.Q.value = Math.min(0.95, fxCfg.resonanceQ);
 
+    const isRoll = rollCount > 1;
+    const minHatCutoff = 5800;
     if (filterCurve) {
-      const startHz = Math.max(2200, Math.min(12500, filterCurve.startHz * fxCfg.cutoffMultiplier));
-      const endHz = Math.max(2200, Math.min(12500, filterCurve.endHz * fxCfg.cutoffMultiplier));
-      filter.frequency.setValueAtTime(startHz, when);
-      filter.frequency.exponentialRampToValueAtTime(
-        endHz,
-        when + Math.max(0.01, filterCurve.durationMs / 1000)
-      );
+      const sweepProgress = isRoll ? subIndex / Math.max(1, rollCount - 1) : 0;
+      const interpHz =
+        filterCurve.startHz + (filterCurve.endHz - filterCurve.startHz) * sweepProgress;
+      const cutoff = Math.max(minHatCutoff, Math.min(12500, interpHz * fxCfg.cutoffMultiplier));
+      filter.frequency.setValueAtTime(cutoff, when);
     } else {
       const dynamicCutoff = Math.max(
-        2600,
-        Math.min(12500, kitCfg.hatFilterCutoff * fxCfg.cutoffMultiplier * (0.9 + velNorm * 0.18))
+        minHatCutoff,
+        Math.min(12500, kitCfg.hatFilterCutoff * fxCfg.cutoffMultiplier * (0.92 + velNorm * 0.14))
       );
       filter.frequency.setValueAtTime(dynamicCutoff, when);
     }
 
     const hatBus = this.getOrCreateHatBus();
     const gain = this.ctx.createGain();
-    const isRoll = rollCount > 1;
-    const baseDur = isRoll ? 0.032 * fxCfg.rollTightness : 0.042;
-    const dur = Math.max(0.02, baseDur * (0.85 + velNorm * 0.28));
-    const targetGain = velNorm * 0.165;
+    const baseDur = isRoll ? 0.028 * fxCfg.rollTightness : 0.040;
+    const rawDur = Math.max(0.018, baseDur * (0.86 + velNorm * 0.24));
+    // Strictly clamp roll decay below sub-hit spacing so rapid rolls stay crisp and NEVER overlap/smear!
+    const subGapSec = isRoll ? Math.max(0.022, stepDuration / rollCount) : stepDuration;
+    const dur = isRoll ? Math.max(0.015, Math.min(rawDur, subGapSec * 0.76)) : rawDur;
+    const targetGain = velNorm * (isRoll ? 0.145 : 0.165);
 
     gain.gain.setValueAtTime(0.0001, when);
-    gain.gain.linearRampToValueAtTime(targetGain, when + 0.0014);
+    gain.gain.linearRampToValueAtTime(targetGain, when + 0.0012);
     gain.gain.exponentialRampToValueAtTime(0.0001, when + dur);
 
     const cleanup: AudioNode[] = [filter, gain];
     noise.connect(filter);
     filter.connect(gain);
 
-    // Keep standard hats rock-solid centered in pocket; apply smooth stereo pan motion ONLY on expressive rolls!
+    // Keep standard hats rock-solid centered in pocket; apply smooth stereo pan motion ONLY on rolls
     if (isRoll && typeof this.ctx.createStereoPanner === "function" && fxCfg.stereoSpread > 0.05) {
       const panner = this.ctx.createStereoPanner();
       const progress = rollCount > 1 ? subIndex / (rollCount - 1) : 0.5;
       const panVal = (progress * 2 - 1) * fxCfg.stereoSpread * this.hatAltSign;
       if (subIndex === rollCount - 1) this.hatAltSign *= -1;
-      panner.pan.setValueAtTime(Math.max(-0.65, Math.min(0.65, panVal)), when);
+      panner.pan.setValueAtTime(Math.max(-0.55, Math.min(0.55, panVal)), when);
       gain.connect(panner);
       panner.connect(hatBus);
       cleanup.push(panner);
@@ -1883,7 +1904,15 @@ export class SampleAccurateAudioEngine {
       gain.connect(hatBus);
     }
 
-    noise.start(when);
+    // Deterministic uncorrelated slice offset in the 0.55s noise pool -> ZERO comb-filtering/flanging!
+    const bufferDurSec = this.hatNoiseBuffer.length / Math.max(8000, this.hatNoiseBuffer.sampleRate || 44100);
+    const maxSafeOffset = Math.max(0, bufferDurSec - dur - 0.02);
+    const sliceOffset =
+      maxSafeOffset > 0.02
+        ? (((stepIndex * 17 + subIndex * 31) % 23) / 23) * maxSafeOffset
+        : 0;
+
+    noise.start(when, sliceOffset);
     noise.stop(when + dur + 0.005);
     this.trackNode(noise, cleanup);
   }
@@ -1904,12 +1933,12 @@ export class SampleAccurateAudioEngine {
     const fxCfg = HAT_FX_CONFIGS[this.hatFxMode] ?? HAT_FX_CONFIGS["trap-rolls"];
     const filter = this.ctx.createBiquadFilter();
     filter.type = "highpass";
-    filter.frequency.value = Math.max(2400, kitCfg.openHatCutoff * fxCfg.cutoffMultiplier);
-    filter.Q.value = 1.1;
+    filter.frequency.value = Math.max(5400, kitCfg.openHatCutoff * fxCfg.cutoffMultiplier);
+    filter.Q.value = 0.82;
 
     const hatBus = this.getOrCreateHatBus();
     const gain = this.ctx.createGain();
-    const targetGain = (velocity / 127) * 0.165;
+    const targetGain = (velocity / 127) * 0.16;
     gain.gain.setValueAtTime(0.0001, when);
     gain.gain.linearRampToValueAtTime(targetGain, when + 0.002);
     gain.gain.exponentialRampToValueAtTime(0.0001, when + dur);

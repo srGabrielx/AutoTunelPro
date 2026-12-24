@@ -13,7 +13,11 @@ export function resolvePresetProfile(presetId: string | undefined, styleId: Styl
     const preset = getPreset(presetId);
     if (preset) return preset;
   }
-  
+
+  // Fallback para o catálogo do gênero/estilo antes do fallback genérico
+  const stylePreset = getPreset(styleId) ?? getPreset(`${styleId}-default`);
+  if (stylePreset) return stylePreset;
+
   // Fallback baseado nos arrays legados estáticos
   const baseStyle = STYLES[styleId] ?? STYLES["trap-br"];
   const baseMelody = GENRE_MELODY_PROFILES[styleId] ?? GENRE_MELODY_PROFILES["trap-br"];

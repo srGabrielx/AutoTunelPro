@@ -308,3 +308,133 @@ test("Mobile Smoothness & Groove Tightness - Hi-hats stay pocketed (<=2 non-adja
   }
 });
 
+test("Preset Hi-Hat Cleanliness - Zero same-step collisions, non-adjacent rolls, >=29ms sub-hit spacing & whistle-free spectrum across all 19 artist presets", async () => {
+  const { ARTIST_PRESETS } = await import("../lib/music/styles.ts");
+  const { generateFullComposition } = await import("../lib/music/full-composition.ts");
+  const { buildGrooveEventPlan } = await import("../lib/music/groove-plan.ts");
+  const { DRUM_KIT_SYNTH_CONFIGS } = await import("../lib/music/synthesis-presets.ts");
+
+  // 1. Verify every drum kit keeps metallic partials strictly in upper cymbal shimmer band (>= 5kHz)
+  for (const [kitId, cfg] of Object.entries(DRUM_KIT_SYNTH_CONFIGS)) {
+    assert.ok(cfg.hatNoiseRatio >= 0.7, `Kit ${kitId} hatNoiseRatio (${cfg.hatNoiseRatio}) should stay noise-forward`);
+    for (const freq of cfg.hatInharmonicFreqs) {
+      assert.ok(freq >= 5000, `Kit ${kitId} partial ${freq}Hz is too low and risks mid-range metallic buzz`);
+    }
+  }
+
+  // 2. Verify all 19 artist presets produce clean, pocketed, collision-free hi-hats across intro/verse/drop
+  for (const [presetId, cfg] of Object.entries(ARTIST_PRESETS)) {
+    if (presetId === "custom") continue;
+    const comp = generateFullComposition({
+      presetId,
+      bpm: cfg.bpm,
+      key: cfg.key,
+      globalScale: cfg.scale,
+      complexity: cfg.complexity,
+      bassStyle: cfg.style,
+      bassOctave: -24,
+      drumStyle: cfg.style,
+      drumPattern: "standard",
+      swing: 25,
+      rollDensity: 65,
+      humanize: 45,
+      melodyLayers: [
+        {
+          id: "l1",
+          style: cfg.style,
+          key: cfg.key,
+          scale: cfg.scale,
+          muted: false,
+          label: "Lead",
+          synthType: "pluck",
+        },
+      ],
+      seed: 12345,
+      variationIndex: 0,
+      candidateCount: 3,
+    });
+
+    for (const block of comp.blocks) {
+      const hats = block.drums.hits.filter((h) => h.drum === "hat" || h.drum === "open-hat");
+      const seenSteps = new Set();
+      for (const h of hats) {
+        assert.ok(
+          !seenSteps.has(h.step),
+          `Preset ${presetId} [${block.type}] has same-step hat/open-hat collision at step ${h.step}`,
+        );
+        seenSteps.add(h.step);
+      }
+
+      const rolls = hats
+        .filter((h) => h.roll && h.roll.count > 1)
+        .sort((a, b) => a.step - b.step);
+      assert.ok(
+        rolls.length <= 2,
+        `Preset ${presetId} [${block.type}] has too many rolls (${rolls.length})`,
+      );
+      for (let i = 1; i < rolls.length; i++) {
+        assert.ok(
+          rolls[i].step - rolls[i - 1].step >= 3,
+          `Preset ${presetId} [${block.type}] has adjacent rolls at steps ${rolls[i - 1].step} and ${rolls[i].step}`,
+        );
+      }
+
+      const plan = buildGrooveEventPlan({ hits: hats, bpm: cfg.bpm });
+      for (let i = 1; i < plan.length; i++) {
+        const gapMs = (plan[i].timeSeconds - plan[i - 1].timeSeconds) * 1000;
+        assert.ok(
+          gapMs >= 29,
+          `Preset ${presetId} [${block.type}] has tangled hi-hat sub-hits ${gapMs.toFixed(1)}ms apart`,
+        );
+      }
+    }
+  }
+
+  // 3. Verify WAV DSP hi-hat roll has crisp 9kHz air without 2.59kHz ring-mod whistle
+  const sr = 44100;
+  const rendered = renderDspAudio({
+    bpm: 148,
+    sampleRate: sr,
+    drumKit: "drill-punch",
+    hatFxMode: "trap-rolls",
+    blocks: [
+      {
+        id: "hat-spec",
+        type: "drop",
+        startStep: 0,
+        durationSteps: 16,
+        bass: { engine: "bass", seed: 1, style: "trap-uk", bpm: 148, key: "C", notes: [] },
+        melodyResults: [],
+        drums: {
+          engine: "drums",
+          seed: 1,
+          style: "trap-uk",
+          bpm: 148,
+          hits: [
+            {
+              step: 0,
+              drum: "hat",
+              velocity: 105,
+              roll: {
+                count: 3,
+                velocityCurve: "crescendo",
+                pitchCurve: { startCents: 90, endCents: -190, durationMs: 101 },
+                filterCurve: { startHz: 10000, endHz: 6800, durationMs: 101 },
+              },
+            },
+            { step: 2, drum: "hat", velocity: 95 },
+            { step: 4, drum: "open-hat", velocity: 100 },
+          ],
+        },
+      },
+    ],
+  });
+  const whistleMag = measureFreqMag(rendered.left, 0, Math.floor(sr * 0.4), 2590, sr);
+  const airMag = measureFreqMag(rendered.left, 0, Math.floor(sr * 0.4), 9000, sr);
+  assert.ok(
+    airMag > whistleMag * 5,
+    `Expected clean hi-hat 9kHz air (${airMag}) to dominate 2.59kHz mid-whistle (${whistleMag}) by >5x`,
+  );
+});
+
+
